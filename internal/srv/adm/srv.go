@@ -1,0 +1,75 @@
+// Package adm registers the admin API routes.
+package adm
+
+import (
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/natholdallas/natools4go/fext"
+
+	"tarot/internal/conf"
+	"tarot/internal/srv/internal"
+)
+
+// jwt is built in Setup so the package never reads the configuration at
+// initialization time.
+var jwt fext.JWT
+
+// userKey buckets authenticated rate limits by admin ID.
+func userKey(c fiber.Ctx) string {
+	if claims := jwt.Claims(c); claims != nil {
+		return claims.ID
+	}
+	return ""
+}
+
+func Setup(api fiber.Router) {
+	jwt = fext.NewJWT(conf.App.SecretAdm)
+	// guard protects every authenticated group: the access-token check comes
+	// first, then AccessOnly rejects a refresh token sent as a bearer token.
+	guard := []any{jwt.Middleware, internal.AccessOnly(&jwt)}
+	api.Group("/auth").
+		Use(internal.OriginGuard).
+		Use(internal.RateLimit(internal.IPKey, "adm:auth", 30, time.Minute)).
+		Post("/login", Login).
+		Post("/refresh", Refresh).
+		Post("/logout", Logout)
+	api.Group("/profile", guard...).
+		Get("/me", FindProfile).
+		Put("/me", UpdateProfile).
+		Put("/password", ResetPassword).
+		Post("/avatar", internal.RateLimit(userKey, "adm:avatar", 20, time.Hour), UploadAvatar).
+		Delete("/avatar", DeleteAvatar)
+	api.Group("/user", guard...).
+		Get("", ListUser).
+		Get("/:id/friends", ListUserFriends).
+		Get("/:id", FindUser).
+		Post("", CreateUser).
+		Put("/:id", UpdateUser).
+		Delete("/:id", RemoveUser).
+		Post("/:id/reset-password", ResetUserPassword).
+		Post("/:id/ban", BanUser).
+		Delete("/:id/ban", UnbanUser)
+	api.Group("/admin", guard...).
+		Get("", ListAdmin).
+		Get("/:id", FindAdmin).
+		Post("", CreateAdmin).
+		Put("/:id", UpdateAdmin).
+		Delete("/:id", RemoveAdmin).
+		Post("/:id/reset-password", ResetAdminPassword)
+	api.Group("/stat", guard...).
+		Get("", GetStats).
+		Get("/series", GetStatSeries).
+		Get("/geo", GetStatGeo)
+	api.Group("/audit", guard...).
+		Get("", ListAudit)
+	api.Group("/media", guard...).
+		Get("", ListMedia).
+		Post("", internal.RateLimit(userKey, "adm:media", 60, time.Hour), UploadMedia).
+		Delete("/:id", RemoveMedia)
+	api.Group("/rate", guard...).
+		Get("", ListRate).
+		Post("/sync", SyncRate)
+	api.Group("/config", guard...).
+		Get("/status", GetConfigStatus)
+}

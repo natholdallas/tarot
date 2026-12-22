@@ -1,0 +1,1101 @@
+package usr
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/log"
+	"github.com/google/uuid"
+	"github.com/natholdallas/natools4go/fext"
+	"github.com/natholdallas/natools4go/orms"
+	"gorm.io/gorm"
+
+	"tarot/internal/db"
+	"tarot/internal/realtime"
+	"tarot/internal/srv/internal"
+)
+
+const (
+	recallWindow  = 2 * time.Minute
+	maxTextUnits  = 4096
+	maxEntities   = 100
+	maxMessageAtt = 9
+)
+
+var entityTypes = map[string]bool{
+	"bold":          true,
+	"italic":        true,
+	"underline":     true,
+	"strikethrough": true,
+	"spoiler":       true,
+	"code":          true,
+	"pre":           true,
+	"quote":         true,
+	"link":          true,
+}
+
+// ---- DTOs ----
+
+type LastMessagePreview struct {
+	ID         uint       `json:"id"`
+	SenderID   uint       `json:"senderId"`
+	Kind       string     `json:"kind"`
+	Text       string     `json:"text"`
+	RecalledAt *time.Time `json:"recalledAt"`
+	CreatedAt  time.Time  `json:"createdAt"`
+} //	@name	UsrLastMessagePreview
+
+type ConversationGroupInfo struct {
+	OwnerID      uint   `json:"ownerId"`
+	Role         string `json:"role"`
+	MemberCount  int    `json:"memberCount"`
+	Announcement string `json:"announcement"`
+	InviteCode   string `json:"inviteCode"`
+} //	@name	UsrConversationGroupInfo
+
+type ConversationItem struct {
+	ID            uint                   `json:"id"`
+	Type          string                 `json:"type"`
+	Title         string                 `json:"title"`
+	Avatar        string                 `json:"avatar"`
+	Peer          *PublicUser            `json:"peer"`
+	Group         *ConversationGroupInfo `json:"group"`
+	LastMessage   *LastMessagePreview    `json:"lastMessage"`
+	UnreadCount   int64                  `json:"unreadCount"`
+	LastMessageAt *time.Time             `json:"lastMessageAt"`
+} //	@name	UsrConversation
+
+type ConversationsPage struct {
+	Total   int64              `json:"total"`
+	Page    int64              `json:"page"`
+	Content []ConversationItem `json:"content"`
+} //	@name	UsrConversationsPage
+
+type ConversationMemberItem struct {
+	User PublicUser `json:"user"`
+	Role string     `json:"role"`
+} //	@name	UsrConversationMember
+
+type ConversationDetail struct {
+	ID            uint                     `json:"id"`
+	Type          string                   `json:"type"`
+	Title         string                   `json:"title"`
+	Avatar        string                   `json:"avatar"`
+	Peer          *PublicUser              `json:"peer"`
+	Group         *ConversationGroupInfo   `json:"group"`
+	Role          string                   `json:"role"`
+	Members       []ConversationMemberItem `json:"members"`
+	LastMessageAt *time.Time               `json:"lastMessageAt"`
+} //	@name	UsrConversationDetail
+
+type MessageEntityDTO struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	URL    string `json:"url"`
+} //	@name	UsrMessageEntity
+
+type AttachmentDTO struct {
+	ID         uint   `json:"id"`
+	Kind       string `json:"kind"`
+	MIME       string `json:"mime"`
+	Size       int64  `json:"size"`
+	DurationMs int64  `json:"durationMs"`
+	URL        string `json:"url"`
+	Position   int    `json:"position"`
+} //	@name	UsrAttachment
+
+type MessageDTO struct {
+	ID             uint               `json:"id"`
+	ConversationID uint               `json:"conversationId"`
+	SenderID       uint               `json:"senderId"`
+	Sender         *MessageSender     `json:"sender"`
+	Kind           string             `json:"kind"`
+	Text           string             `json:"text"`
+	Entities       []MessageEntityDTO `json:"entities"`
+	Attachments    []AttachmentDTO    `json:"attachments"`
+	ClientID       string             `json:"clientId"`
+	RecalledAt     *time.Time         `json:"recalledAt"`
+	CreatedAt      time.Time          `json:"createdAt"`
+} //	@name	UsrMessage
+
+type MessageHistory struct {
+	Content []MessageDTO `json:"content"`
+	HasMore bool         `json:"hasMore"`
+} //	@name	UsrMessageHistory
+
+type MessageEntityIn struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	URL    string `json:"url"`
+} //	@name	UsrMessageEntityIn
+
+type MessageIn struct {
+	ClientID      string            `json:"clientId" validate:"required,max=64"`
+	Text          string            `json:"text"`
+	Entities      []MessageEntityIn `json:"entities"`
+	AttachmentIDs []uint            `json:"attachmentIds"`
+} //	@name	UsrMessageIn
+
+type PrivateConversationIn struct {
+	UserID uint `json:"userId" validate:"required,gt=0"`
+} //	@name	UsrPrivateConversationIn
+
+type MessageReadIn struct {
+	MessageID uint `json:"messageId" validate:"required,gt=0"`
+} //	@name	UsrMessageReadIn
+
+type MessageHistoryQueries struct {
+	Before uint `query:"before"`
+	Limit  int  `query:"limit"`
+} //	@name	UsrMessageHistoryQueries
+
+// ---- List + detail helpers ----
+
+// buildConversationItem assembles one list row from preloaded maps.
+func buildConversationItem(
+	viewer uint,
+	conv db.Conversation,
+	members []db.ConversationMember,
+	users map[uint]db.User,
+	last *db.Message,
+	unread int64,
+) ConversationItem {
+	item := ConversationItem{
+		ID:            conv.ID,
+		Type:          conv.Type,
+		Title:         conv.Name,
+		Avatar:        conv.Avatar,
+		UnreadCount:   unread,
+		LastMessageAt: conv.LastMessageAt,
+	}
+	role := "member"
+	var peerID uint
+	for i := range members {
+		if members[i].UserID == viewer {
+			role = members[i].Role
+		} else if conv.Type == "private" {
+			peerID = members[i].UserID
+		}
+	}
+	if conv.Type == "private" {
+		if u, ok := users[peerID]; ok {
+			pu := publicUser(u)
+			item.Peer = &pu
+			item.Title = u.Username
+			item.Avatar = u.Avatar
+		} else {
+			item.Title = "未知用户"
+			item.Avatar = ""
+		}
+	} else {
+		if item.Title == "" {
+			item.Title = "群聊"
+		}
+		item.Group = &ConversationGroupInfo{
+			OwnerID:      conv.OwnerID,
+			Role:         role,
+			MemberCount:  len(members),
+			Announcement: conv.Announcement,
+			InviteCode:   derefString(conv.InviteCode),
+		}
+	}
+	if last != nil {
+		preview := LastMessagePreview{
+			ID:         last.ID,
+			SenderID:   last.SenderID,
+			Kind:       last.Kind,
+			Text:       last.Text,
+			RecalledAt: last.RecalledAt,
+			CreatedAt:  last.CreatedAt,
+		}
+		if last.RecalledAt != nil {
+			preview.Text = ""
+		}
+		item.LastMessage = &preview
+	}
+	return item
+}
+
+func derefString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// ListConversations godoc
+//
+//	@Summary		List my conversations
+//	@Description	List the signed-in user's conversations ordered by last activity, with last message preview, unread count, peer or group info.
+//	@Tags			usrChat
+//	@ID				usrListConversations
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			page	query		int	false	"Page number, starting at 1"
+//	@Param			size	query		int	false	"Page size, 1-100 (default 20)"
+//	@Success		200		{object}	ConversationsPage
+//	@Failure		400		{object}	Fail
+//	@Failure		401		{object}	Fail
+//	@Failure		500		{object}	Fail
+//	@Router			/usr/api/v1/chat/conversation [get]
+func ListConversations(c fiber.Ctx) error {
+	viewer, claimErr := internal.ClaimsID(&jwt, c)
+	if claimErr != nil {
+		return claimErr
+	}
+	q, qErr := fext.QueryParser[orms.Pagination](c)
+	if qErr != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: qErr.Error()}
+	}
+	page := clampPage(q.Page)
+	size := clampSize(q.Size)
+	var total int64
+	if err := db.Tx.Model(&db.ConversationMember{}).Where("user_id = ?", viewer).Count(&total).Error; err != nil {
+		return &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	var convs []db.Conversation
+	if err := db.Tx.Model(&db.Conversation{}).
+		Joins("JOIN conversation_members m ON m.conversation_id = conversations.id AND m.user_id = ?", viewer).
+		Order("COALESCE(conversations.last_message_at, conversations.created_at) DESC").
+		Order("conversations.id DESC").
+		Offset((page - 1) * size).
+		Limit(size).
+		Find(&convs).Error; err != nil {
+		return &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	content := make([]ConversationItem, 0, len(convs))
+	if len(convs) == 0 {
+		return c.JSON(ConversationsPage{Total: total, Page: totalPages(total, size), Content: content})
+	}
+	convIDs := make([]uint, 0, len(convs))
+	for i := range convs {
+		convIDs = append(convIDs, convs[i].ID)
+	}
+	var members []db.ConversationMember
+	if err := db.Tx.Where("conversation_id IN ?", convIDs).Order("id ASC").Find(&members).Error; err != nil {
+		return &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	membersByConv := map[uint][]db.ConversationMember{}
+	peerIDs := []uint{}
+	for i := range members {
+		membersByConv[members[i].ConversationID] = append(membersByConv[members[i].ConversationID], members[i])
+	}
+	for i := range convs {
+		if convs[i].Type != "private" {
+			continue
+		}
+		for _, m := range membersByConv[convs[i].ID] {
+			if m.UserID != viewer {
+				peerIDs = append(peerIDs, m.UserID)
+			}
+		}
+	}
+	users, usersErr := loadUsers(peerIDs)
+	if usersErr != nil {
+		return &fext.Fail{Code: internal.OperationFailed, System: usersErr}
+	}
+	// Last message per conversation: one grouped MAX(id) subquery.
+	var lastMsgs []db.Message
+	if err := db.Tx.Where(
+		"conversation_id IN ? AND id IN (SELECT MAX(id) FROM messages WHERE conversation_id IN ? GROUP BY conversation_id)",
+		convIDs, convIDs,
+	).Find(&lastMsgs).Error; err != nil {
+		return &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	lastByConv := make(map[uint]*db.Message, len(lastMsgs))
+	for i := range lastMsgs {
+		lastByConv[lastMsgs[i].ConversationID] = &lastMsgs[i]
+	}
+	// Unread counts: one grouped join query across all listed conversations.
+	type unreadRow struct {
+		ConversationID uint  `gorm:"column:conversation_id"`
+		Count          int64 `gorm:"column:count"`
+	}
+	var unreadRows []unreadRow
+	if err := db.Tx.Table("messages AS m").
+		Select("m.conversation_id AS conversation_id, COUNT(*) AS count").
+		Joins("JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = ?", viewer).
+		Where("m.conversation_id IN ? AND m.id > cm.last_read_message_id AND m.sender_id <> ?", convIDs, viewer).
+		Group("m.conversation_id").
+		Scan(&unreadRows).Error; err != nil {
+		return &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	unreadByConv := make(map[uint]int64, len(unreadRows))
+	for i := range unreadRows {
+		unreadByConv[unreadRows[i].ConversationID] = unreadRows[i].Count
+	}
+	for i := range convs {
+		content = append(content, buildConversationItem(
+			viewer, convs[i], membersByConv[convs[i].ID], users, lastByConv[convs[i].ID], unreadByConv[convs[i].ID],
+		))
+	}
+	return c.JSON(ConversationsPage{Total: total, Page: totalPages(total, size), Content: content})
+}
+
+// loadConversationDetail assembles the detail DTO for a member.
+func loadConversationDetail(tx *gorm.DB, viewer, convID uint) (ConversationDetail, error) {
+	conv, convErr := orms.First[db.Conversation](tx, convID)
+	if convErr != nil {
+		if convErr == gorm.ErrRecordNotFound {
+			return ConversationDetail{}, &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound}
+		}
+		return ConversationDetail{}, &fext.Fail{Code: internal.OperationFailed, System: convErr}
+	}
+	self, selfErr := membership(tx, convID, viewer)
+	if selfErr != nil {
+		return ConversationDetail{}, selfErr
+	}
+	var members []db.ConversationMember
+	if err := tx.Where("conversation_id = ?", convID).Order("id ASC").Find(&members).Error; err != nil {
+		return ConversationDetail{}, &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	memberIDs := make([]uint, 0, len(members))
+	peerID := uint(0)
+	for i := range members {
+		memberIDs = append(memberIDs, members[i].UserID)
+		if members[i].UserID != viewer && conv.Type == "private" {
+			peerID = members[i].UserID
+		}
+	}
+	users, usersErr := loadUsersTx(tx, append(memberIDs, peerID))
+	if usersErr != nil {
+		return ConversationDetail{}, &fext.Fail{Code: internal.OperationFailed, System: usersErr}
+	}
+	detail := ConversationDetail{
+		ID:            conv.ID,
+		Type:          conv.Type,
+		Title:         conv.Name,
+		Avatar:        conv.Avatar,
+		Role:          self.Role,
+		Members:       make([]ConversationMemberItem, 0, len(members)),
+		LastMessageAt: conv.LastMessageAt,
+	}
+	for i := range members {
+		detail.Members = append(detail.Members, ConversationMemberItem{
+			User: publicUser(users[members[i].UserID]),
+			Role: members[i].Role,
+		})
+	}
+	if conv.Type == "private" {
+		if u, ok := users[peerID]; ok {
+			pu := publicUser(u)
+			detail.Peer = &pu
+			detail.Title = u.Username
+			detail.Avatar = u.Avatar
+		} else {
+			detail.Title = "未知用户"
+		}
+	} else {
+		if detail.Title == "" {
+			detail.Title = "群聊"
+		}
+		detail.Group = &ConversationGroupInfo{
+			OwnerID:      conv.OwnerID,
+			Role:         self.Role,
+			MemberCount:  len(members),
+			Announcement: conv.Announcement,
+			InviteCode:   derefString(conv.InviteCode),
+		}
+	}
+	return detail, nil
+}
+
+// FindConversation godoc
+//
+//	@Summary		Get conversation detail
+//	@Description	Return a conversation's detail including the viewer's role and every member's public profile.
+//	@Tags			usrChat
+//	@ID				usrFindConversation
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id	path		int	true	"Conversation ID"
+//	@Success		200	{object}	ConversationDetail
+//	@Failure		400	{object}	Fail
+//	@Failure		401	{object}	Fail
+//	@Failure		403	{object}	Fail
+//	@Failure		404	{object}	Fail
+//	@Failure		500	{object}	Fail
+//	@Router			/usr/api/v1/chat/conversation/{id} [get]
+func FindConversation(c fiber.Ctx) error {
+	viewer, err := internal.ClaimsID(&jwt, c)
+	if err != nil {
+		return err
+	}
+	id, err := internal.ParseID(c)
+	if err != nil {
+		return err
+	}
+	detail, err := loadConversationDetail(db.Tx, viewer, id)
+	if err != nil {
+		return err
+	}
+	return c.JSON(detail)
+}
+
+// CreatePrivateConversation godoc
+//
+//	@Summary		Start or open a private conversation
+//	@Description	Create a private conversation with a current friend or return the existing one, then notify both users.
+//	@Tags			usrChat
+//	@ID				usrCreatePrivateConversation
+//	@Accept			json
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			body	body		PrivateConversationIn	true	"Peer user"
+//	@Success		200		{object}	ConversationDetail
+//	@Failure		400		{object}	Fail
+//	@Failure		401		{object}	Fail
+//	@Failure		403		{object}	Fail
+//	@Failure		500		{object}	Fail
+//	@Router			/usr/api/v1/chat/conversation/private [post]
+func CreatePrivateConversation(c fiber.Ctx) error {
+	viewer, claimErr := internal.ClaimsID(&jwt, c)
+	if claimErr != nil {
+		return claimErr
+	}
+	d, bodyErr := fext.BodyVarser[PrivateConversationIn](c)
+	if bodyErr != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: bodyErr.Error()}
+	}
+	if d.UserID == viewer {
+		return &fext.Fail{Code: internal.InvalidData, Message: "cannot chat with yourself"}
+	}
+	if !areFriends(db.Tx, viewer, d.UserID) {
+		return &fext.Fail{Code: internal.FriendsRequired, Status: fiber.StatusForbidden, Message: "friends required"}
+	}
+	lo, hi := viewer, d.UserID
+	if lo > hi {
+		lo, hi = hi, lo
+	}
+	key := fmt.Sprintf("%d:%d", lo, hi)
+	var convID uint
+	if err := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
+		conv, err := orms.First[db.Conversation](tx, "private_key = ?", key)
+		if err == nil {
+			convID = conv.ID
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return &fext.Fail{Code: internal.CreateFailed, System: err}
+		}
+		k := key
+		conv = db.Conversation{Type: "private", PrivateKey: &k}
+		if err := orms.Create(tx, &conv); err != nil {
+			return &fext.Fail{Code: internal.CreateFailed, System: err}
+		}
+		for _, uid := range []uint{lo, hi} {
+			m := db.ConversationMember{ConversationID: conv.ID, UserID: uid, Role: "member"}
+			if err := orms.Create(tx, &m); err != nil {
+				return &fext.Fail{Code: internal.CreateFailed, System: err}
+			}
+		}
+		convID = conv.ID
+		return nil
+	}); err != nil {
+		return err
+	}
+	notifyConversationChanged(convID, []uint{viewer, d.UserID})
+	detail, err := loadConversationDetail(db.Tx, viewer, convID)
+	if err != nil {
+		return err
+	}
+	return c.JSON(detail)
+}
+
+// ---- Message validation and DTO assembly ----
+
+// validateMessageEntities validates entity ranges and link URLs.
+func validateMessageEntities(entities []MessageEntityIn, textLen int) ([]db.MessageEntity, error) {
+	if len(entities) > maxEntities {
+		return nil, &fext.Fail{Code: internal.InvalidData, Message: "too many entities"}
+	}
+	out := make([]db.MessageEntity, 0, len(entities))
+	for _, e := range entities {
+		if !entityTypes[e.Type] {
+			return nil, &fext.Fail{Code: internal.InvalidData, Message: "invalid entity type"}
+		}
+		if e.Offset < 0 || e.Length <= 0 || e.Offset+e.Length > textLen {
+			return nil, &fext.Fail{Code: internal.InvalidData, Message: "entity range out of bounds"}
+		}
+		if e.Type == "link" {
+			if len(e.URL) == 0 || len(e.URL) > 2048 {
+				return nil, &fext.Fail{Code: internal.InvalidData, Message: "invalid link URL"}
+			}
+			u, err := url.Parse(e.URL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return nil, &fext.Fail{Code: internal.InvalidData, Message: "link must be http or https"}
+			}
+		} else if e.URL != "" {
+			return nil, &fext.Fail{Code: internal.InvalidData, Message: "url is only allowed on link entities"}
+		}
+		out = append(out, db.MessageEntity{
+			Type:   e.Type,
+			Offset: e.Offset,
+			Length: e.Length,
+			URL:    e.URL,
+		})
+	}
+	return out, nil
+}
+
+// dedupeUintIDs rejects duplicate IDs and returns the slice after checking.
+func dedupeUintIDs(ids []uint) ([]uint, bool) {
+	seen := make(map[uint]struct{}, len(ids))
+	out := make([]uint, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return nil, false
+		}
+		if _, ok := seen[id]; ok {
+			return nil, false
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, true
+}
+
+// loadOwnedAttachments loads unbound attachments owned by the viewer in the
+// requested order, failing when any is missing or unavailable.
+func loadOwnedAttachments(tx *gorm.DB, viewer uint, ids []uint) ([]db.Attachment, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := orms.Find[db.Attachment](tx,
+		"id IN ? AND owner_id = ? AND message_id IS NULL AND post_id IS NULL", ids, viewer)
+	if err != nil {
+		return nil, &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	byID := make(map[uint]db.Attachment, len(rows))
+	for i := range rows {
+		byID[rows[i].ID] = rows[i]
+	}
+	out := make([]db.Attachment, 0, len(ids))
+	for _, id := range ids {
+		a, ok := byID[id]
+		if !ok {
+			return nil, &fext.Fail{Code: internal.AttachmentInvalid, Status: fiber.StatusBadRequest, Message: "attachment unavailable"}
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// incomingMessageKind validates the attachment/caption mix and returns the
+// message kind plus attachments ordered by position.
+func incomingMessageKind(text string, entityCount int, atts []db.Attachment) (string, error) {
+	images, videos, voices := 0, 0, 0
+	for i := range atts {
+		switch atts[i].Kind {
+		case "image":
+			images++
+		case "video":
+			videos++
+		case "voice":
+			voices++
+		default:
+			return "", &fext.Fail{Code: internal.AttachmentInvalid, Status: fiber.StatusBadRequest, Message: "unsupported attachment kind"}
+		}
+	}
+	if voices > 0 {
+		if len(atts) != 1 || images+videos > 0 {
+			return "", &fext.Fail{Code: internal.InvalidData, Message: "voice message must have exactly one voice attachment"}
+		}
+		if text != "" || entityCount > 0 {
+			return "", &fext.Fail{Code: internal.InvalidData, Message: "voice message cannot have text"}
+		}
+		return "voice", nil
+	}
+	if len(atts) == 0 {
+		if text == "" {
+			return "", &fext.Fail{Code: internal.InvalidData, Message: "message text or attachments required"}
+		}
+		return "text", nil
+	}
+	if videos > 1 {
+		return "", &fext.Fail{Code: internal.InvalidData, Message: "at most one video per message"}
+	}
+	if videos == 1 {
+		if len(atts) == 1 {
+			return "video", nil
+		}
+		return "album", nil
+	}
+	if len(atts) == 1 {
+		return "image", nil
+	}
+	return "album", nil
+}
+
+func attachmentDTOs(atts []db.Attachment, viewer uint) []AttachmentDTO {
+	out := make([]AttachmentDTO, 0, len(atts))
+	for i := range atts {
+		out = append(out, AttachmentDTO{
+			ID:         atts[i].ID,
+			Kind:       atts[i].Kind,
+			MIME:       atts[i].MIME,
+			Size:       atts[i].Size,
+			DurationMs: atts[i].DurationMs,
+			URL:        internal.SignedAttachmentURL(atts[i].ID, viewer),
+			Position:   atts[i].Position,
+		})
+	}
+	return out
+}
+
+func buildMessageDTO(msg db.Message, sender *MessageSender, entities []db.MessageEntity, atts []db.Attachment, viewer uint) MessageDTO {
+	dto := MessageDTO{
+		ID:             msg.ID,
+		ConversationID: msg.ConversationID,
+		SenderID:       msg.SenderID,
+		Sender:         sender,
+		Kind:           msg.Kind,
+		ClientID:       msg.ClientID,
+		RecalledAt:     msg.RecalledAt,
+		CreatedAt:      msg.CreatedAt,
+		Entities:       []MessageEntityDTO{},
+		Attachments:    []AttachmentDTO{},
+	}
+	if msg.RecalledAt != nil {
+		return dto
+	}
+	dto.Text = msg.Text
+	for i := range entities {
+		dto.Entities = append(dto.Entities, MessageEntityDTO{
+			Type:   entities[i].Type,
+			Offset: entities[i].Offset,
+			Length: entities[i].Length,
+			URL:    entities[i].URL,
+		})
+	}
+	dto.Attachments = attachmentDTOs(atts, viewer)
+	return dto
+}
+
+// loadMessageDTOs batch-loads senders, entities and attachments for msgs in
+// the given order, producing per-viewer signed URLs.
+func loadMessageDTOs(viewer uint, msgs []db.Message) ([]MessageDTO, error) {
+	out := make([]MessageDTO, 0, len(msgs))
+	if len(msgs) == 0 {
+		return out, nil
+	}
+	ids := make([]uint, 0, len(msgs))
+	senderIDs := make([]uint, 0, len(msgs))
+	for i := range msgs {
+		ids = append(ids, msgs[i].ID)
+		senderIDs = append(senderIDs, msgs[i].SenderID)
+	}
+	users, err := loadUsers(senderIDs)
+	if err != nil {
+		return nil, &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	var entities []db.MessageEntity
+	if err := db.Tx.Where("message_id IN ?", ids).Find(&entities).Error; err != nil {
+		return nil, &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	slices.SortFunc(entities, func(a, b db.MessageEntity) int {
+		if c := cmp.Compare(a.Offset, b.Offset); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Length, b.Length); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	var atts []db.Attachment
+	if err := db.Tx.Where("message_id IN ?", ids).Order("position ASC").Find(&atts).Error; err != nil {
+		return nil, &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	entByMsg := map[uint][]db.MessageEntity{}
+	for i := range entities {
+		entByMsg[entities[i].MessageID] = append(entByMsg[entities[i].MessageID], entities[i])
+	}
+	attByMsg := map[uint][]db.Attachment{}
+	for i := range atts {
+		if atts[i].MessageID == nil {
+			continue
+		}
+		attByMsg[*atts[i].MessageID] = append(attByMsg[*atts[i].MessageID], atts[i])
+	}
+	for i := range msgs {
+		var sender *MessageSender
+		if u, ok := users[msgs[i].SenderID]; ok {
+			s := senderOf(u)
+			sender = &s
+		} else {
+			sender = &MessageSender{ID: msgs[i].SenderID}
+		}
+		out = append(out, buildMessageDTO(msgs[i], sender, entByMsg[msgs[i].ID], attByMsg[msgs[i].ID], viewer))
+	}
+	return out, nil
+}
+
+// SendMessage godoc
+//
+//	@Summary		Send a message
+//	@Description	Send a text, image, video, album or voice message to a conversation. clientId makes retries idempotent. Private messages require the pair to still be friends.
+//	@Tags			usrChat
+//	@ID				usrSendMessage
+//	@Accept			json
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id		path		int			true	"Conversation ID"
+//	@Param			body	body		MessageIn	true	"Message"
+//	@Success		200		{object}	MessageDTO
+//	@Failure		400		{object}	Fail
+//	@Failure		401		{object}	Fail
+//	@Failure		403		{object}	Fail
+//	@Failure		404		{object}	Fail
+//	@Failure		500		{object}	Fail
+//	@Router			/usr/api/v1/chat/conversation/{id}/message [post]
+func SendMessage(c fiber.Ctx) error {
+	viewer, claimErr := internal.ClaimsID(&jwt, c)
+	if claimErr != nil {
+		return claimErr
+	}
+	convID, convIDErr := internal.ParseID(c)
+	if convIDErr != nil {
+		return convIDErr
+	}
+	d, bodyErr := fext.BodyVarser[MessageIn](c)
+	if bodyErr != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: bodyErr.Error()}
+	}
+	clientID := strings.TrimSpace(d.ClientID)
+	if clientID == "" || len(clientID) > 64 {
+		return &fext.Fail{Code: internal.InvalidData, Message: "invalid clientId"}
+	}
+	if _, perr := uuid.Parse(clientID); perr != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: "clientId must be a UUID"}
+	}
+
+	if _, memberErr := membership(db.Tx, convID, viewer); memberErr != nil {
+		return memberErr
+	}
+	conv, convErr := orms.First[db.Conversation](db.Tx, convID)
+	if convErr != nil {
+		if convErr == gorm.ErrRecordNotFound {
+			return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound}
+		}
+		return &fext.Fail{Code: internal.OperationFailed, System: convErr}
+	}
+	if conv.Type == "private" {
+		members, merr := conversationMemberIDs(db.Tx, convID)
+		if merr != nil {
+			return &fext.Fail{Code: internal.OperationFailed, System: merr}
+		}
+		for _, uid := range members {
+			if uid != viewer && !areFriends(db.Tx, viewer, uid) {
+				return &fext.Fail{Code: internal.FriendsRequired, Status: fiber.StatusForbidden, Message: "friends required"}
+			}
+		}
+	}
+
+	// Idempotency: a retried clientId returns the stored message.
+	if existing, ferr := orms.First[db.Message](db.Tx, "sender_id = ? AND client_id = ?", viewer, clientID); ferr == nil {
+		dtos, derr := loadMessageDTOs(viewer, []db.Message{existing})
+		if derr != nil {
+			return derr
+		}
+		return c.JSON(dtos[0])
+	} else if !errors.Is(ferr, gorm.ErrRecordNotFound) {
+		return &fext.Fail{Code: internal.OperationFailed, System: ferr}
+	}
+
+	textLen := utf16Units(d.Text)
+	if textLen > maxTextUnits {
+		return &fext.Fail{Code: internal.InvalidData, Message: "message text too long"}
+	}
+	entities, entityErr := validateMessageEntities(d.Entities, textLen)
+	if entityErr != nil {
+		return entityErr
+	}
+	if len(d.AttachmentIDs) > maxMessageAtt {
+		return &fext.Fail{Code: internal.InvalidData, Message: "too many attachments"}
+	}
+	attIDs, ok := dedupeUintIDs(d.AttachmentIDs)
+	if !ok {
+		return &fext.Fail{Code: internal.InvalidData, Message: "invalid attachment ids"}
+	}
+	atts, attachErr := loadOwnedAttachments(db.Tx, viewer, attIDs)
+	if attachErr != nil {
+		return attachErr
+	}
+	kind, kindErr := incomingMessageKind(d.Text, len(entities), atts)
+	if kindErr != nil {
+		return kindErr
+	}
+
+	msg := db.Message{
+		ConversationID: convID,
+		SenderID:       viewer,
+		Kind:           kind,
+		Text:           d.Text,
+		ClientID:       clientID,
+	}
+	now := nowUTC()
+	txErr := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
+		if err := orms.Create(tx, &msg); err != nil {
+			return &fext.Fail{Code: internal.CreateFailed, System: err}
+		}
+		if len(entities) > 0 {
+			for i := range entities {
+				entities[i].MessageID = msg.ID
+			}
+			if err := tx.CreateInBatches(&entities, 100).Error; err != nil {
+				return &fext.Fail{Code: internal.CreateFailed, System: err}
+			}
+		}
+		for i := range atts {
+			res := tx.Model(&db.Attachment{}).
+				Where("id = ? AND owner_id = ? AND message_id IS NULL AND post_id IS NULL", atts[i].ID, viewer).
+				Updates(map[string]any{"message_id": msg.ID, "position": i})
+			if res.Error != nil {
+				return &fext.Fail{Code: internal.UpdateFailed, System: res.Error}
+			}
+			if res.RowsAffected != 1 {
+				return &fext.Fail{Code: internal.AttachmentInvalid, Status: fiber.StatusConflict, Message: "attachment was already used"}
+			}
+			atts[i].MessageID = &msg.ID
+			atts[i].Position = i
+		}
+		if err := orms.UpdatesByID[db.Conversation](tx, convID, map[string]any{"last_message_at": now}); err != nil {
+			return &fext.Fail{Code: internal.UpdateFailed, System: err}
+		}
+		return nil
+	})
+	if txErr != nil {
+		return txErr
+	}
+	// Fill CreatedAt for the in-memory response; orms.Create already set it.
+	var sender *MessageSender
+	if u, uerr := orms.First[db.User](db.Tx, viewer); uerr == nil {
+		s := senderOf(u)
+		sender = &s
+	} else {
+		sender = &MessageSender{ID: viewer}
+	}
+	memberIDs, membersErr := conversationMemberIDs(db.Tx, convID)
+	if membersErr != nil {
+		return &fext.Fail{Code: internal.OperationFailed, System: membersErr}
+	}
+	var selfDTO MessageDTO
+	for _, uid := range memberIDs {
+		dto := buildMessageDTO(msg, sender, entities, atts, uid)
+		realtime.Publish([]uint{uid}, "message.new", dto)
+		if uid == viewer {
+			selfDTO = dto
+		}
+	}
+	if selfDTO.ID == 0 {
+		selfDTO = buildMessageDTO(msg, sender, entities, atts, viewer)
+	}
+	return c.JSON(selfDTO)
+}
+
+// ListMessages godoc
+//
+//	@Summary		List conversation messages
+//	@Description	Return up to limit messages before the given message ID (or the latest), reversed into ascending order. Recalled messages only expose recalledAt.
+//	@Tags			usrChat
+//	@ID				usrListMessages
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id		path		int	true	"Conversation ID"
+//	@Param			before	query		int	false	"Return messages with id < before"
+//	@Param			limit	query		int	false	"Page size, 1-100 (default 50)"
+//	@Success		200		{object}	MessageHistory
+//	@Failure		400		{object}	Fail
+//	@Failure		401		{object}	Fail
+//	@Failure		403		{object}	Fail
+//	@Failure		404		{object}	Fail
+//	@Failure		500		{object}	Fail
+//	@Router			/usr/api/v1/chat/conversation/{id}/message [get]
+func ListMessages(c fiber.Ctx) error {
+	viewer, claimErr := internal.ClaimsID(&jwt, c)
+	if claimErr != nil {
+		return claimErr
+	}
+	convID, convIDErr := internal.ParseID(c)
+	if convIDErr != nil {
+		return convIDErr
+	}
+	q, qErr := fext.QueryParser[MessageHistoryQueries](c)
+	if qErr != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: qErr.Error()}
+	}
+	if _, memberErr := membership(db.Tx, convID, viewer); memberErr != nil {
+		return memberErr
+	}
+	limit := q.Limit
+	if limit < 1 {
+		limit = 50
+	} else if limit > 100 {
+		limit = 100
+	}
+	query := db.Tx.Model(&db.Message{}).Where("conversation_id = ?", convID)
+	if q.Before > 0 {
+		query = query.Where("id < ?", q.Before)
+	}
+	var msgs []db.Message
+	if err := query.Order("id DESC").Limit(limit + 1).Find(&msgs).Error; err != nil {
+		return &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	hasMore := len(msgs) > limit
+	if hasMore {
+		msgs = msgs[:limit]
+	}
+	slices.Reverse(msgs)
+	content, err := loadMessageDTOs(viewer, msgs)
+	if err != nil {
+		return err
+	}
+	return c.JSON(MessageHistory{Content: content, HasMore: hasMore})
+}
+
+// ReadMessage godoc
+//
+//	@Summary		Mark conversation read
+//	@Description	Advance the viewer's last-read message ID to a real message in the conversation. Publishes conversation.read to the viewer's own connections.
+//	@Tags			usrChat
+//	@ID				usrReadMessage
+//	@Accept			json
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id		path	int				true	"Conversation ID"
+//	@Param			body	body	MessageReadIn	true	"Read position"
+//	@Success		200
+//	@Failure		400	{object}	Fail
+//	@Failure		401	{object}	Fail
+//	@Failure		403	{object}	Fail
+//	@Failure		404	{object}	Fail
+//	@Failure		500	{object}	Fail
+//	@Router			/usr/api/v1/chat/conversation/{id}/read [put]
+func ReadMessage(c fiber.Ctx) error {
+	viewer, err := internal.ClaimsID(&jwt, c)
+	if err != nil {
+		return err
+	}
+	convID, err := internal.ParseID(c)
+	if err != nil {
+		return err
+	}
+	d, err := fext.BodyVarser[MessageReadIn](c)
+	if err != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: err.Error()}
+	}
+	if _, err := membership(db.Tx, convID, viewer); err != nil {
+		return err
+	}
+	if !orms.Exists[db.Message](db.Tx.Where("id = ? AND conversation_id = ?", d.MessageID, convID)) {
+		return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound, Message: "message not found"}
+	}
+	if err := db.Tx.Model(&db.ConversationMember{}).
+		Where("conversation_id = ? AND user_id = ? AND last_read_message_id < ?", convID, viewer, d.MessageID).
+		Update("last_read_message_id", d.MessageID).Error; err != nil {
+		return &fext.Fail{Code: internal.UpdateFailed, System: err}
+	}
+	realtime.Publish([]uint{viewer}, "conversation.read", map[string]any{
+		"conversationId": convID,
+		"messageId":      d.MessageID,
+	})
+	return nil
+}
+
+// RecallMessage godoc
+//
+//	@Summary		Recall a message
+//	@Description	Recall one of the viewer's own messages within two minutes of sending. Deletes entities and attachments and notifies members. Members who left cannot recall old messages.
+//	@Tags			usrChat
+//	@ID				usrRecallMessage
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id			path	int	true	"Conversation ID"
+//	@Param			messageId	path	int	true	"Message ID"
+//	@Success		200
+//	@Failure		400	{object}	Fail
+//	@Failure		401	{object}	Fail
+//	@Failure		403	{object}	Fail
+//	@Failure		404	{object}	Fail
+//	@Failure		409	{object}	Fail
+//	@Failure		500	{object}	Fail
+//	@Router			/usr/api/v1/chat/conversation/{id}/message/{messageId} [delete]
+func RecallMessage(c fiber.Ctx) error {
+	viewer, err := internal.ClaimsID(&jwt, c)
+	if err != nil {
+		return err
+	}
+	convID, err := internal.ParseID(c)
+	if err != nil {
+		return err
+	}
+	messageID, err := internal.ParseID(c, "messageId")
+	if err != nil {
+		return err
+	}
+	if _, err := membership(db.Tx, convID, viewer); err != nil {
+		return err
+	}
+	var attachments []db.Attachment
+	if err := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
+		msg, ferr := orms.First[db.Message](tx, "id = ? AND conversation_id = ?", messageID, convID)
+		if ferr != nil {
+			if errors.Is(ferr, gorm.ErrRecordNotFound) {
+				return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound}
+			}
+			return &fext.Fail{Code: internal.OperationFailed, System: ferr}
+		}
+		if msg.SenderID != viewer {
+			return &fext.Fail{Status: fiber.StatusForbidden, Message: "only the sender can recall"}
+		}
+		if msg.RecalledAt != nil {
+			return &fext.Fail{Code: internal.InvalidData, Status: fiber.StatusConflict, Message: "message already recalled"}
+		}
+		if time.Since(msg.CreatedAt) > recallWindow {
+			return &fext.Fail{Code: internal.RecallExpired, Status: fiber.StatusConflict, Message: "recall window expired"}
+		}
+		now := nowUTC()
+		if err := orms.UpdatesByID[db.Message](tx, messageID, map[string]any{
+			"recalled_at": now,
+			"text":        "",
+		}); err != nil {
+			return &fext.Fail{Code: internal.UpdateFailed, System: err}
+		}
+		if err := tx.Where("message_id = ?", messageID).Delete(&db.MessageEntity{}).Error; err != nil {
+			return &fext.Fail{Code: internal.RemoveFailed, System: err}
+		}
+		rows, ferr := orms.Find[db.Attachment](tx, "message_id = ?", messageID)
+		if ferr != nil {
+			return &fext.Fail{Code: internal.RemoveFailed, System: ferr}
+		}
+		attachments = rows
+		if err := tx.Where("message_id = ?", messageID).Delete(&db.Attachment{}).Error; err != nil {
+			return &fext.Fail{Code: internal.RemoveFailed, System: err}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for i := range attachments {
+		if err := attachments[i].RemoveFile(); err != nil {
+			log.Warn("remove recalled attachment file: ", err)
+		}
+	}
+	memberIDs, merr := conversationMemberIDs(db.Tx, convID)
+	if merr != nil {
+		log.Warn("recall lookup members: ", merr)
+	}
+	realtime.Publish(memberIDs, "message.recalled", map[string]any{
+		"conversationId": convID,
+		"messageId":      messageID,
+	})
+	return nil
+}

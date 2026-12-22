@@ -1,0 +1,25 @@
+{
+  "name": "@natholdallas/tauri",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "tauri nuxt module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./*": {
+      "types": "./*.ts",
+      "default": "./*.ts"
+    }
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/cli": "^2.11.4"
+  },
+  "devdependencies": {
+    "@nuxt/kit": "^4.5.2"
+  }
+}

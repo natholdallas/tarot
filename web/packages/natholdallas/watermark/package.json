@@ -1,0 +1,24 @@
+{
+  "name": "@natholdallas/watermark",
+  "version": "0.2.0",
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./*": {
+      "types": "./*.ts",
+      "default": "./*.ts"
+    }
+  },
+  "dependencies": {
+    "defu": "^6.1.7"
+  },
+  "desciption": "watermark module",
+  "devdependencies": {
+    "@nuxt/kit": "^4.5.2"
+  }
+}

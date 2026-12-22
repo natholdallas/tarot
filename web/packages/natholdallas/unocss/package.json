@@ -1,0 +1,29 @@
+{
+  "name": "@natholdallas/unocss",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "unocss nuxt module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./*": {
+      "types": "./*.ts",
+      "default": "./*.ts"
+    }
+  },
+  "dependencies": {
+    "@unocss/nuxt": "^66.8.1",
+    "@unocss/preset-icons": "^66.8.1",
+    "@unocss/reset": "^66.8.1",
+    "@unocss/transformer-variant-group": "^66.8.1",
+    "unocss": "^66.8.1",
+    "unocss-preset-animations": "^1.3.0"
+  },
+  "devdependencies": {
+    "@nuxt/kit": "^4.5.2"
+  }
+}
