@@ -1,7 +1,5 @@
 # AGENTS.md
 
-Product name: **织音** (English: **zhiyin**). Use 织音/zhiyin in user-facing text, docs, and branding.
-
 ## Workflow and gates
 
 - `./main.sh` is the only entrypoint; `./main.sh --help` is the authoritative command list. Do not replace its build/deploy/lint workflows with raw `go`/`make`; frontend scripts (`pnpm lint`, `pnpm generate`) are expected.
