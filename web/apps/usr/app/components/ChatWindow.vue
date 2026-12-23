@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ArrowLeft, ChevronRight, Copy, RotateCcw } from '@lucide/vue'
+import { ArrowLeft, ChevronRight, Forward, Menu, Megaphone, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import type { Message } from '@sdk/client/usr'
+import type { Message, Sticker } from '@sdk/client/usr'
 
 const props = withDefaults(defineProps<{ conversationId: number; showBack?: boolean }>(), { showBack: false })
 
@@ -16,8 +16,19 @@ const { t, locale } = useI18n()
 const detail = computed(() => chat.details[props.conversationId])
 const messages = computed(() => chat.messagesByConv[props.conversationId] ?? [])
 const groupPanelOpen = ref(false)
+const privatePanelOpen = ref(false)
+const searchOpen = ref(false)
+const announcementOpen = ref(false)
+const replyTo = ref<Message | null>(null)
+const editing = ref<Message | null>(null)
+const selecting = ref(false)
+const selectedIds = ref<number[]>([])
+const forwardOpen = ref(false)
+const forwardIds = ref<number[]>([])
+const highlightId = ref<number | null>(null)
 const clock = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
 const selfId = computed(() => useAuthStore().id)
 
 const peerRelation = computed(() => {
@@ -82,12 +93,6 @@ function formatDay(iso: string): string {
   return d.toLocaleDateString(locale.value, { year: 'numeric', month: 'short', day: 'numeric' })
 }
 
-function formatClock(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
-}
-
 function isSelf(msg: Message): boolean {
   return msg.senderId === selfId.value
 }
@@ -97,62 +102,145 @@ function canRecall(msg: Message): boolean {
   return clock.value - new Date(msg.createdAt).getTime() <= 2 * 60 * 1000
 }
 
-function senderInitial(msg: Message): string {
-  return (msg.sender?.username || '?').slice(0, 1).toUpperCase()
-}
-
-async function copyText(msg: Message) {
-  if (!msg.text) return
-  try {
-    await navigator.clipboard.writeText(msg.text)
-    toast.success(t('chat.copied'))
-  } catch {
-    toast.error(t('chat.copy.failed'))
-  }
-}
-
-async function recall(msg: Message) {
-  try {
-    await chat.$recall(props.conversationId, msg.id)
-  } catch {
-    toast.error(t('chat.recall.failed'))
-  }
-}
-
-function messageAttachments(msg: Message) {
-  return msg.attachments.filter((a) => a.kind === 'image' || a.kind === 'video')
-}
-
-function voiceAttachment(msg: Message) {
-  return msg.attachments.find((a) => a.kind === 'voice')
-}
-
-function hasTextContent(msg: Message): boolean {
-  return msg.text.trim().length > 0 || msg.entities.length > 0
-}
 function openHeader() {
   if (!detail.value) return
-  if (detail.value.type === 'private' && detail.value.peer) {
-    void navigateTo({ name: 'user', params: { id: detail.value.peer.id } })
+  if (detail.value.type === 'private') {
+    privatePanelOpen.value = true
   } else {
     groupPanelOpen.value = true
   }
 }
 
+function openSearch() {
+  groupPanelOpen.value = false
+  privatePanelOpen.value = false
+  searchOpen.value = true
+}
+
+function startReply(msg: Message) {
+  editing.value = null
+  replyTo.value = msg
+}
+
+function startEdit(msg: Message) {
+  replyTo.value = null
+  editing.value = msg
+}
+
+function clearReply() {
+  replyTo.value = null
+}
+
+function clearEdit() {
+  editing.value = null
+}
+
+function startSelect(msg: Message) {
+  if (msg.recalledAt) return
+  selecting.value = true
+  selectedIds.value = [msg.id]
+}
+
+function toggleSelect(msg: Message) {
+  if (msg.recalledAt) return
+  selectedIds.value = selectedIds.value.includes(msg.id)
+    ? selectedIds.value.filter((id) => id !== msg.id)
+    : [...selectedIds.value, msg.id]
+}
+
+function exitSelect() {
+  selecting.value = false
+  selectedIds.value = []
+}
+
+function openForward(msg: Message) {
+  if (msg.recalledAt) return
+  forwardIds.value = [msg.id]
+  forwardOpen.value = true
+}
+
+function openForwardSelected() {
+  if (!selectedIds.value.length) return
+  forwardIds.value = [...selectedIds.value]
+  forwardOpen.value = true
+}
+
+function onForwarded() {
+  exitSelect()
+}
+
+async function sendSticker(sticker: Sticker) {
+  try {
+    await chat.$sendMessage(props.conversationId, {
+      clientId: crypto.randomUUID(),
+      text: '',
+      entities: [],
+      attachmentIds: [],
+      stickerId: sticker.id,
+      ...(replyTo.value ? { replyToMessageId: replyTo.value.id } : {}),
+    })
+    clearReply()
+    await onSent()
+  } catch {
+    toast.error(t('chat.send.failed'))
+  }
+}
+
+async function jumpToMessage(messageId: number) {
+  searchOpen.value = false
+  groupPanelOpen.value = false
+  privatePanelOpen.value = false
+  try {
+    await chat.$loadAround(props.conversationId, messageId)
+  } catch {
+    toast.error(t('chat.search.failed'))
+    return
+  }
+  await nextTick()
+  const root = document.querySelector(`[data-chat-scroll="${props.conversationId}"]`)
+  const el = root?.querySelector(`[data-message-id="${messageId}"]`)
+  if (el instanceof HTMLElement) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  highlightId.value = messageId
+  if (highlightTimer) clearTimeout(highlightTimer)
+  highlightTimer = setTimeout(() => {
+    highlightId.value = null
+    highlightTimer = null
+  }, 1500)
+}
+
 async function onScroll(event: Event) {
   const el = event.target as HTMLElement
+  if (chat.activeMessagesLoading) return
   const first = messages.value[0]
-  if (!first || el.scrollTop > 60 || !chat.activeHasMore || chat.activeMessagesLoading) return
-  await chat.$loadMessages(props.conversationId, first.id).catch(() => undefined)
-  await nextTick()
+  const last = messages.value.at(-1)
+  if (first && el.scrollTop <= 60 && chat.activeHasMore) {
+    await chat.$loadMessages(props.conversationId, first.id).catch(() => undefined)
+    await nextTick()
+    return
+  }
+  if (last && el.scrollHeight - el.scrollTop - el.clientHeight <= 80 && chat.activeHasNewer) {
+    await chat.$loadNewer(props.conversationId, last.id).catch(() => undefined)
+  }
 }
 
 async function onSent() {
+  if (chat.hasNewerByConv[props.conversationId]) {
+    await chat.$loadMessages(props.conversationId).catch(() => undefined)
+  }
   await nextTick()
   const el = document.querySelector(
     `[data-chat-scroll="${props.conversationId}"] [data-slot="message-scroller-viewport"]`,
   )
   if (el instanceof HTMLElement) el.scrollTop = el.scrollHeight
+}
+
+function scrollToBottom() {
+  void nextTick(() => {
+    const el = document.querySelector(
+      `[data-chat-scroll="${props.conversationId}"] [data-slot="message-scroller-viewport"]`,
+    )
+    if (el instanceof HTMLElement) el.scrollTop = el.scrollHeight
+  })
 }
 
 watch(
@@ -172,6 +260,39 @@ watch(
   },
 )
 
+watch(messages, (list) => {
+  if (replyTo.value) {
+    const target = list.find((m) => m.id === replyTo.value!.id)
+    if (target?.recalledAt) replyTo.value = null
+  }
+  if (editing.value) {
+    const target = list.find((m) => m.id === editing.value!.id)
+    if (target?.recalledAt) editing.value = null
+  }
+})
+
+watch(
+  () => props.conversationId,
+  () => {
+    exitSelect()
+    clearReply()
+    clearEdit()
+    forwardOpen.value = false
+    searchOpen.value = false
+    groupPanelOpen.value = false
+    privatePanelOpen.value = false
+    announcementOpen.value = false
+    highlightId.value = null
+  },
+)
+
+watch(
+  () => chat.activeId,
+  (id) => {
+    if (id === props.conversationId) scrollToBottom()
+  },
+)
+
 onMounted(() => {
   clockTimer = setInterval(() => {
     clock.value = Date.now()
@@ -180,6 +301,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer)
+  if (highlightTimer) clearTimeout(highlightTimer)
 })
 
 function memberCountLabel(): string {
@@ -222,9 +344,32 @@ void route
             {{ memberCountLabel() }}
           </p>
         </div>
-        <ChevronRight class="size-4 shrink-0 text-muted-foreground" />
+        <Menu v-if="detail?.type === 'group'" class="size-4 shrink-0 text-muted-foreground" />
+        <ChevronRight v-else class="size-4 shrink-0 text-muted-foreground" />
       </button>
     </header>
+
+    <button
+      v-if="detail?.type === 'group' && detail.group?.announcement"
+      type="button"
+      class="flex shrink-0 items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-left text-xs transition-colors hover:bg-muted/70"
+      @click="announcementOpen = true"
+    >
+      <Megaphone class="size-3.5 shrink-0 text-primary" />
+      <span class="truncate text-muted-foreground">{{ detail.group.announcement }}</span>
+    </button>
+
+    <div v-if="selecting" class="flex shrink-0 items-center gap-2 border-b bg-muted/40 px-3 py-2">
+      <button
+        type="button"
+        class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-transform duration-150 hover:bg-muted active:scale-90"
+        :aria-label="$t('chat.select.cancel')"
+        @click="exitSelect"
+      >
+        <X class="size-4" />
+      </button>
+      <span class="text-sm font-medium">{{ $t('chat.select.title', { n: selectedIds.length }) }}</span>
+    </div>
 
     <UiMessageScrollerProvider :auto-scroll="true" default-scroll-position="end">
       <UiMessageScrollerViewport class="min-h-0 flex-1 overflow-y-auto px-3 py-3" @scroll="onScroll">
@@ -240,72 +385,26 @@ void route
             :message-id="String(row.msg.id)"
             class="anim-message-in"
           >
-            <div v-if="row.showDay" class="my-3 flex items-center justify-center">
-              <span class="rounded-full bg-muted px-2.5 py-0.5 text-[11px] text-muted-foreground">{{
-                row.dayLabel
-              }}</span>
-            </div>
-            <div
-              v-if="row.msg.recalledAt"
-              class="flex items-center justify-center py-1 text-xs italic text-muted-foreground anim-list-in"
-            >
-              {{ isSelf(row.msg) ? $t('chat.recalled.self') : $t('chat.recalled.other') }}
-            </div>
-            <UiMessage v-else :align="isSelf(row.msg) ? 'end' : 'start'" class="items-end gap-2">
-              <UiMessageAvatar v-if="row.showAvatar" class="size-8 shrink-0 border">
-                <UiAvatar class="size-8">
-                  <UiAvatarImage v-if="row.msg.sender?.avatar" :src="app.mediaUrl(row.msg.sender.avatar)" alt="" />
-                  <UiAvatarFallback>{{ senderInitial(row.msg) }}</UiAvatarFallback>
-                </UiAvatar>
-              </UiMessageAvatar>
-              <div
-                v-else-if="detail?.type === 'group' && !isSelf(row.msg)"
-                class="size-8 shrink-0"
-                aria-hidden="true"
-              />
-              <UiMessageContent class="max-w-[min(78%,560px)] gap-1">
-                <UiMessageHeader v-if="row.showName" class="px-1 text-[11px]">
-                  {{ row.msg.sender?.username }}
-                </UiMessageHeader>
-                <MediaGallery
-                  v-if="messageAttachments(row.msg).length"
-                  :items="messageAttachments(row.msg)"
-                  :class="isSelf(row.msg) ? 'self-end' : 'self-start'"
-                />
-                <UiBubble
-                  v-if="hasTextContent(row.msg) || voiceAttachment(row.msg)"
-                  :variant="isSelf(row.msg) ? 'default' : 'secondary'"
-                  :align="isSelf(row.msg) ? 'end' : 'start'"
-                  class="max-w-full"
-                >
-                  <UiBubbleContent class="px-3 py-2">
-                    <VoiceBubble v-if="voiceAttachment(row.msg)" :attachment="voiceAttachment(row.msg)!" />
-                    <RichTextContent v-if="hasTextContent(row.msg)" :text="row.msg.text" :entities="row.msg.entities" />
-                  </UiBubbleContent>
-                </UiBubble>
-                <div class="flex items-center gap-1 px-1" :class="isSelf(row.msg) ? 'justify-end' : ''">
-                  <span class="text-[10px] text-muted-foreground">{{ formatClock(row.msg.createdAt) }}</span>
-                  <button
-                    v-if="hasTextContent(row.msg)"
-                    type="button"
-                    class="grid size-6 place-items-center rounded text-muted-foreground opacity-0 transition-[opacity,color,transform] duration-150 hover:text-foreground focus-visible:opacity-100 group-hover/message:opacity-100 active:scale-90 md:group-hover/message:opacity-100"
-                    :aria-label="$t('chat.copy')"
-                    @click="copyText(row.msg)"
-                  >
-                    <Copy class="size-3.5" />
-                  </button>
-                  <button
-                    v-if="canRecall(row.msg)"
-                    type="button"
-                    class="grid size-6 place-items-center rounded text-muted-foreground opacity-100 transition-[opacity,color,transform] duration-150 hover:text-destructive active:scale-90 md:opacity-0 md:focus-visible:opacity-100 md:group-hover/message:opacity-100"
-                    :aria-label="$t('chat.recall')"
-                    @click="recall(row.msg)"
-                  >
-                    <RotateCcw class="size-3.5" />
-                  </button>
-                </div>
-              </UiMessageContent>
-            </UiMessage>
+            <MessageItem
+              v-if="detail"
+              :msg="row.msg"
+              :detail="detail"
+              :is-self="isSelf(row.msg)"
+              :show-day="row.showDay"
+              :day-label="row.dayLabel"
+              :show-name="row.showName"
+              :show-avatar="row.showAvatar"
+              :selecting="selecting"
+              :selected="selectedIds.includes(row.msg.id)"
+              :highlighted="highlightId === row.msg.id"
+              :can-recall="canRecall(row.msg)"
+              @reply="startReply"
+              @edit="startEdit"
+              @forward="openForward"
+              @select="startSelect"
+              @toggle="toggleSelect"
+              @jump="jumpToMessage"
+            />
           </UiMessageScrollerItem>
           <UiMessageScrollerItem v-if="chat.activeMessagesLoading && messages.length" message-id="loading-more">
             <div class="flex justify-center py-2">
@@ -317,20 +416,48 @@ void route
     </UiMessageScrollerProvider>
 
     <Transition name="fade">
-      <div v-if="typingLabel" class="shrink-0 px-4 pb-1 text-xs text-muted-foreground">{{ typingLabel }}</div>
+      <div v-if="typingLabel && !selecting" class="shrink-0 px-4 pb-1 text-xs text-muted-foreground">
+        {{ typingLabel }}
+      </div>
     </Transition>
 
-    <div v-if="!canSend" class="shrink-0 border-t bg-muted/40 px-4 py-2 text-center text-xs text-muted-foreground">
-      {{ $t('chat.not.friends') }}
+    <div v-if="selecting" class="flex shrink-0 items-center justify-end border-t bg-card px-3 py-2">
+      <UiButton size="sm" :disabled="!selectedIds.length" @click="openForwardSelected">
+        <Forward class="size-4" />{{ $t('chat.select.forward') }}
+      </UiButton>
     </div>
-    <ChatComposer
-      :key="props.conversationId"
-      :conversation-id="props.conversationId"
-      :disabled="!canSend"
-      @sent="onSent"
-      @typing="realtime.sendTyping(props.conversationId)"
-    />
+    <template v-else>
+      <div v-if="!canSend" class="shrink-0 border-t bg-muted/40 px-4 py-2 text-center text-xs text-muted-foreground">
+        {{ $t('chat.not.friends') }}
+      </div>
+      <ChatComposer
+        :key="props.conversationId"
+        :conversation-id="props.conversationId"
+        :disabled="!canSend"
+        :reply-to="replyTo"
+        :editing="editing"
+        @sent="onSent"
+        @typing="realtime.sendTyping(props.conversationId)"
+        @cancel-reply="clearReply"
+        @cancel-edit="clearEdit"
+        @sticker="sendSticker"
+      />
+    </template>
 
-    <GroupPanel v-if="detail?.type === 'group'" v-model:open="groupPanelOpen" :detail="detail" />
+    <GroupPanel v-if="detail?.type === 'group'" v-model:open="groupPanelOpen" :detail="detail" @search="openSearch" />
+    <PrivateChatPanel
+      v-if="detail?.type === 'private' && detail.peer"
+      v-model:open="privatePanelOpen"
+      :detail="detail"
+      @search="openSearch"
+    />
+    <GroupAnnouncementDialog
+      v-if="detail?.type === 'group'"
+      v-model:open="announcementOpen"
+      :detail="detail"
+      :can-manage="detail?.role === 'owner' || detail?.role === 'admin' || detail?.group?.role === 'admin'"
+    />
+    <ChatSearchSheet v-model:open="searchOpen" :conversation-id="props.conversationId" @jump="jumpToMessage" />
+    <ForwardDialog v-model:open="forwardOpen" :message-ids="forwardIds" @forwarded="onForwarded" />
   </div>
 </template>

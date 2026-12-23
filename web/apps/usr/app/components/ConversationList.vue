@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, Search } from '@lucide/vue'
+import { BellOff, Pin, Plus, Search } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import type { Conversation } from '@sdk/client/usr'
 
@@ -39,6 +39,10 @@ function preview(conv: Conversation): string {
       return `[${t('chat.video.preview')}]`
     case 'album':
       return `[${t('chat.album.preview')}]`
+    case 'file':
+      return `[${t('chat.file.preview')}]`
+    case 'sticker':
+      return `[${t('chat.sticker.preview')}]`
     default:
       return last.text || ''
   }
@@ -141,13 +145,15 @@ onMounted(() => {
             </UiAvatar>
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
+                <Pin v-if="conv.pinned" class="size-3 shrink-0 text-muted-foreground" />
                 <p class="min-w-0 flex-1 truncate text-sm font-semibold">{{ conv.title }}</p>
                 <span class="shrink-0 text-[11px] text-muted-foreground">{{ formatTime(conv.lastMessageAt) }}</span>
               </div>
               <div class="mt-0.5 flex items-center gap-2">
                 <p class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ preview(conv) }}</p>
+                <BellOff v-if="conv.muted" class="size-3.5 shrink-0 text-muted-foreground" />
                 <UiBadge
-                  v-if="conv.unreadCount > 0"
+                  v-else-if="conv.unreadCount > 0"
                   class="h-5 min-w-5 justify-center rounded-full bg-primary px-1.5 text-[10px] text-primary-foreground"
                 >
                   {{ conv.unreadCount > 99 ? '99+' : conv.unreadCount }}

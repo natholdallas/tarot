@@ -35,6 +35,22 @@ export const useAppStore = defineStore('app', () => {
     return `${apiBase}${route}/${path.replace(/^\/+/, '')}`
   }
 
+  // Public site origin used to build shareable links. Prefer the configured
+  // site URL, fall back to the browser origin outside Tauri, and stay empty in
+  // the desktop shell, which has no shareable web origin of its own.
+  function siteOrigin(): string {
+    const configured = (useRuntimeConfig().public.siteUrl || '').trim().replace(/\/+$/, '')
+    if (configured) return configured
+    if (typeof window === 'undefined' || '__TAURI_INTERNALS__' in window) return ''
+    return window.location.origin
+  }
+
+  function inviteLink(code: string): string {
+    if (!code) return ''
+    const origin = siteOrigin()
+    return origin ? `${origin}/join/${code}` : ''
+  }
+
   // Resolve a root-relative API URL (such as a signed private attachment URL)
   // against the configured API base. An empty or same-origin base keeps the
   // path relative to the current origin.
@@ -82,5 +98,5 @@ export const useAppStore = defineStore('app', () => {
     return 'https://github.com/login/oauth/authorize?' + q.toString()
   }
 
-  return { cfg, loaded, $load, mediaUrl, apiUrl, oauthAuthURL }
+  return { cfg, loaded, $load, mediaUrl, siteOrigin, inviteLink, apiUrl, oauthAuthURL }
 })

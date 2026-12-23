@@ -3,6 +3,7 @@ package usr
 import (
 	"errors"
 	"io/fs"
+	"mime"
 	"os"
 	"strings"
 	"time"
@@ -42,7 +43,7 @@ type AttachmentURLOut struct {
 //	@Produce		json
 //	@Security		ApiKeyAuth
 //	@Param			file	formData	file	true	"File to upload"
-//	@Param			kind	formData	string	false	"Attachment kind: image/video/voice"
+//	@Param			kind	formData	string	false	"Attachment kind: image/video/voice/file"
 //	@Success		200		{object}	AttachmentUploadOut
 //	@Failure		400		{object}	Fail
 //	@Failure		401		{object}	Fail
@@ -61,7 +62,7 @@ func UploadAttachment(c fiber.Ctx) error {
 	raw := strings.ToLower(strings.TrimSpace(c.FormValue("kind")))
 	var kind internal.Kind
 	switch raw {
-	case string(internal.KindImage), string(internal.KindVideo), string(internal.KindVoice):
+	case string(internal.KindImage), string(internal.KindVideo), string(internal.KindVoice), string(internal.KindFile):
 		kind = internal.Kind(raw)
 	case "":
 		kind = internal.KindOf(file.Filename)
@@ -181,7 +182,15 @@ func DownloadAttachment(c fiber.Ctx) error {
 		return &fext.Fail{Status: fiber.StatusInternalServerError, System: err}
 	}
 	c.Set(fiber.HeaderContentType, a.MIME)
-	c.Set(fiber.HeaderContentDisposition, "inline")
+	if a.Kind == "file" {
+		name := a.Name
+		if name == "" {
+			name = "file"
+		}
+		c.Set(fiber.HeaderContentDisposition, mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	} else {
+		c.Set(fiber.HeaderContentDisposition, "inline")
+	}
 	c.Set(fiber.HeaderCacheControl, "private, no-store")
 	c.Set(fiber.HeaderAcceptRanges, "bytes")
 	return c.SendFile(a.LocalPath(), fiber.SendFile{ByteRange: true, CacheDuration: -1})

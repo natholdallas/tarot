@@ -53,6 +53,13 @@ func Setup(api fiber.Router) {
 		Get("", ListMedia).
 		Post("", internal.RateLimit(userKey, "usr:media", 30, time.Hour), UploadMedia).
 		Delete("/:id", RemoveMedia)
+	api.Group("/sticker", guard...).
+		Get("/pack", ListStickerPacks).
+		Post("/pack", CreateStickerPack).
+		Put("/pack/:id", RenameStickerPack).
+		Delete("/pack/:id", DeleteStickerPack).
+		Post("", CreateSticker).
+		Delete("/:id", DeleteSticker)
 	api.Group("/user", guard...).
 		Get("/search", SearchUsers).
 		Get("/:id", FindUserDetail)
@@ -70,12 +77,17 @@ func Setup(api fiber.Router) {
 		Get("/conversation/:id", FindConversation).
 		Post("/conversation/:id/message", SendMessage).
 		Get("/conversation/:id/message", ListMessages).
+		Get("/conversation/:id/message/search", SearchMessages).
+		Put("/conversation/:id/message/:messageId", EditMessage).
+		Put("/conversation/:id/preference", UpdateConversationPreference).
 		Put("/conversation/:id/read", ReadMessage).
-		Delete("/conversation/:id/message/:messageId", RecallMessage)
+		Delete("/conversation/:id/message/:messageId", RecallMessage).
+		Post("/forward", ForwardMessages)
 	api.Group("/chat/group", guard...).
 		Post("", CreateGroup).
 		Post("/join", JoinGroup).
 		Put("/:id", UpdateGroup).
+		Put("/:id/announcement", UpdateGroupAnnouncement).
 		Post("/:id/member", AddGroupMembers).
 		Delete("/:id/member/:userId", RemoveGroupMember).
 		Put("/:id/member/:userId/role", SetGroupMemberRole).

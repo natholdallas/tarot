@@ -27,7 +27,13 @@ export const useAuthStore = defineStore('auth', () => {
     id.value = data.id
     accessToken.value = data.accessToken
     useUserStore().$reset()
-    navigateTo({ name: 'index' })
+    const redirect = import.meta.client ? sessionStorage.getItem('auth:redirect') : null
+    if (import.meta.client) sessionStorage.removeItem('auth:redirect')
+    if (redirect && redirect.startsWith('/') && !redirect.startsWith('//')) {
+      navigateTo(redirect)
+    } else {
+      navigateTo({ name: 'index' })
+    }
   }
 
   async function $refresh(): Promise<boolean> {

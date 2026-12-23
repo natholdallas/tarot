@@ -124,7 +124,7 @@ func RemoveMedia(c fiber.Ctx) error {
 	if v.UserID != uid {
 		return &fext.Fail{Status: fiber.StatusForbidden}
 	}
-	if internal.AvatarInUse(v.URL) {
+	if internal.AvatarInUse(v.URL) || internal.StickerInUse(v.URL) {
 		return &fext.Fail{Status: fiber.StatusConflict, Code: internal.MediaInUse}
 	}
 	if err := db.RemoveByID(db.Tx, v.ID); err != nil {

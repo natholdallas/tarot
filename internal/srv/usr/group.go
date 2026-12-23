@@ -27,10 +27,13 @@ type GroupCreateIn struct {
 } //	@name	UsrGroupCreateIn
 
 type GroupUpdateIn struct {
-	Name         string `json:"name" validate:"required,max=60"`
-	Avatar       string `json:"avatar"`
-	Announcement string `json:"announcement" validate:"max=1000"`
+	Name   string `json:"name" validate:"required,max=60"`
+	Avatar string `json:"avatar"`
 } //	@name	UsrGroupUpdateIn
+
+type GroupAnnouncementIn struct {
+	Announcement string `json:"announcement" validate:"max=1000"`
+} //	@name	UsrGroupAnnouncementIn
 
 type GroupMembersIn struct {
 	UserIDs []uint `json:"userIds" validate:"required"`
@@ -195,7 +198,7 @@ func CreateGroup(c fiber.Ctx) error {
 // UpdateGroup godoc
 //
 //	@Summary		Update a group
-//	@Description	Change the name, announcement, or avatar of a group. Owner only; the avatar must be a public media URL uploaded by the caller.
+//	@Description	Change the name or avatar of a group. Owner only; the avatar must be a public media URL uploaded by the caller. Use the announcement endpoint for the announcement.
 //	@Tags			usrGroup
 //	@ID				usrUpdateGroup
 //	@Accept			json
@@ -227,10 +230,6 @@ func UpdateGroup(c fiber.Ctx) error {
 	if n := utf8.RuneCountInString(name); n < 1 || n > maxGroupName {
 		return &fext.Fail{Code: internal.InvalidData, Message: "group name must be 1-60 characters"}
 	}
-	announcement := strings.TrimSpace(d.Announcement)
-	if utf8.RuneCountInString(announcement) > maxGroupAnnounce {
-		return &fext.Fail{Code: internal.InvalidData, Message: "announcement too long"}
-	}
 	avatar := strings.TrimSpace(d.Avatar)
 	var memberIDs []uint
 	if err := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
@@ -241,10 +240,65 @@ func UpdateGroup(c fiber.Ctx) error {
 			return &fext.Fail{Code: internal.InvalidData, Message: "avatar must be one of your uploaded media URLs"}
 		}
 		if err := orms.UpdatesByID[db.Conversation](tx, id, map[string]any{
-			"name":         name,
-			"avatar":       avatar,
-			"announcement": announcement,
+			"name":   name,
+			"avatar": avatar,
 		}); err != nil {
+			return &fext.Fail{Code: internal.UpdateFailed, System: err}
+		}
+		ids, merr := conversationMemberIDs(tx, id)
+		if merr != nil {
+			return &fext.Fail{Code: internal.OperationFailed, System: merr}
+		}
+		memberIDs = ids
+		return nil
+	}); err != nil {
+		return err
+	}
+	notifyConversationChanged(id, memberIDs)
+	return nil
+}
+
+// UpdateGroupAnnouncement godoc
+//
+//	@Summary		Update a group announcement
+//	@Description	Owner or admin sets the group announcement, trimmed and limited to 1000 runes. Members receive conversation.changed.
+//	@Tags			usrGroup
+//	@ID				usrUpdateGroupAnnouncement
+//	@Accept			json
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id		path	int					true	"Group conversation ID"
+//	@Param			body	body	GroupAnnouncementIn	true	"Announcement"
+//	@Success		200
+//	@Failure		400	{object}	Fail
+//	@Failure		401	{object}	Fail
+//	@Failure		403	{object}	Fail
+//	@Failure		404	{object}	Fail
+//	@Failure		500	{object}	Fail
+//	@Router			/usr/api/v1/chat/group/{id}/announcement [put]
+func UpdateGroupAnnouncement(c fiber.Ctx) error {
+	viewer, err := internal.ClaimsID(&jwt, c)
+	if err != nil {
+		return err
+	}
+	id, err := internal.ParseID(c)
+	if err != nil {
+		return err
+	}
+	d, err := fext.BodyVarser[GroupAnnouncementIn](c)
+	if err != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: err.Error()}
+	}
+	announcement := strings.TrimSpace(d.Announcement)
+	if utf8.RuneCountInString(announcement) > maxGroupAnnounce {
+		return &fext.Fail{Code: internal.InvalidData, Message: "announcement too long"}
+	}
+	var memberIDs []uint
+	if err := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
+		if _, _, oerr := requireGroupOperator(tx, id, viewer); oerr != nil {
+			return oerr
+		}
+		if err := orms.UpdatesByID[db.Conversation](tx, id, map[string]any{"announcement": announcement}); err != nil {
 			return &fext.Fail{Code: internal.UpdateFailed, System: err}
 		}
 		ids, merr := conversationMemberIDs(tx, id)

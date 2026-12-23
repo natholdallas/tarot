@@ -1,19 +1,36 @@
 <script setup lang="ts">
-import { Paperclip, Send, Sparkles, X } from '@lucide/vue'
+import { File, FileText, Paperclip, Pencil, Reply, Send, Sparkles, X } from '@lucide/vue'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { api } from '@sdk/client/usr'
-import type { AttachmentUploadOut } from '@sdk/client/usr'
+import type { AttachmentUploadOut, Message, Sticker } from '@sdk/client/usr'
 import { parseRichTextSyntax, validateRichText } from '~/lib/richtext'
 import type { RichText } from '~/lib/richtext'
 import type { RecordedVoice } from '~/composables/useVoiceRecorder'
 
-const props = withDefaults(defineProps<{ conversationId: number; disabled?: boolean }>(), { disabled: false })
-const emit = defineEmits<{ sent: []; typing: [] }>()
+const props = withDefaults(
+  defineProps<{
+    conversationId: number
+    disabled?: boolean
+    replyTo?: Message | null
+    editing?: Message | null
+  }>(),
+  { disabled: false, replyTo: null, editing: null },
+)
+const emit = defineEmits<{
+  'sent': []
+  'typing': []
+  'cancel-reply': []
+  'cancel-edit': []
+  'sticker': [sticker: Sticker]
+}>()
 
 const { t } = useI18n()
 const chat = useChatStore()
+
+const FILE_ACCEPT = '.pdf,.zip,.gz,.7z,.rar,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv'
+const FILE_EXTENSIONS = new Set(FILE_ACCEPT.split(','))
 
 const input = ref<HTMLTextAreaElement | null>(null)
 const text = ref('')
@@ -21,16 +38,33 @@ const richMode = useLocalStorage('chat.rich-syntax', true)
 const sending = ref(false)
 const uploading = ref(0)
 const fileInput = ref<HTMLInputElement | null>(null)
+const docInput = ref<HTMLInputElement | null>(null)
 
-type PendingAttachment = AttachmentUploadOut & { previewUrl?: string }
+type PendingAttachment = AttachmentUploadOut & { previewUrl?: string; filename?: string }
 const attachments = ref<PendingAttachment[]>([])
 
 const hasVoice = computed(() => attachments.value.some((a) => a.kind === 'voice'))
 const hasMedia = computed(() => attachments.value.some((a) => a.kind === 'image' || a.kind === 'video'))
+const hasFile = computed(() => attachments.value.some((a) => a.kind === 'file'))
 const busy = computed(() => sending.value || uploading.value > 0)
-const inputDisabled = computed(() => props.disabled || busy.value || hasVoice.value)
-const pickDisabled = computed(() => props.disabled || busy.value || hasVoice.value || attachments.value.length >= 9)
-const micDisabled = computed(() => props.disabled || busy.value || hasMedia.value || attachments.value.length > 0)
+const inputDisabled = computed(() => props.disabled || busy.value || hasVoice.value || hasFile.value || !!props.editing)
+const pickDisabled = computed(
+  () => props.disabled || busy.value || hasVoice.value || hasFile.value || attachments.value.length >= 9,
+)
+const micDisabled = computed(
+  () => props.disabled || busy.value || hasMedia.value || hasFile.value || attachments.value.length > 0,
+)
+const fileDisabled = computed(() => props.disabled || busy.value || attachments.value.length > 0)
+const stickerDisabled = computed(() => props.disabled || busy.value || hasVoice.value || hasFile.value)
+
+const replySummary = computed(() => {
+  const msg = props.replyTo
+  if (!msg) return ''
+  if (msg.sticker) return `[${t('chat.sticker.title')}]`
+  const media = msg.attachments?.find((a) => a.kind !== 'voice')
+  if (media) return media.kind === 'file' && media.name ? media.name : `[${t(`chat.reply.${media.kind}`)}]`
+  return msg.text.slice(0, 60)
+})
 
 function revokePreview(item: PendingAttachment) {
   if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
@@ -95,6 +129,29 @@ function onPick(event: Event) {
   }
 }
 
+async function onPickFile(event: Event) {
+  const target = event.target as HTMLInputElement
+  const file = target.files?.[0]
+  target.value = ''
+  if (!file || fileDisabled.value) return
+  const dot = file.name.lastIndexOf('.')
+  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : ''
+  if (!FILE_EXTENSIONS.has(ext)) {
+    toast.error(t('chat.file.invalid'))
+    return
+  }
+  uploading.value += 1
+  try {
+    const out = await api.attachment.upload({ file, kind: 'file' })
+    text.value = ''
+    attachments.value = [{ ...out, filename: file.name }]
+  } catch {
+    toast.error(t('chat.upload.failed'))
+  } finally {
+    uploading.value -= 1
+  }
+}
+
 async function onRecorded(voice: RecordedVoice) {
   if (text.value || attachments.value.length) {
     toast.error(t('voice.alone'))
@@ -124,6 +181,50 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
+function onSticker(sticker: Sticker) {
+  emit('sticker', sticker)
+}
+
+function reportRichError(error: string) {
+  toast.error(
+    error === 'too_long'
+      ? t('chat.text.too.long')
+      : error === 'too_many_entities'
+        ? t('chat.entities.too.many')
+        : t('chat.text.invalid'),
+  )
+}
+
+async function submitEdit(current: RichText) {
+  if (!props.editing) return
+  const allowEmpty = (props.editing.attachments?.length ?? 0) > 0
+  if (!current.text && !allowEmpty) {
+    toast.error(t('chat.edit.empty'))
+    return
+  }
+  sending.value = true
+  try {
+    await chat.$editMessage(props.conversationId, props.editing.id, {
+      text: current.text,
+      entities: current.entities.map((e) => ({
+        type: e.type,
+        offset: e.offset,
+        length: e.length,
+        url: e.url,
+      })),
+    })
+    emit('cancel-edit')
+    text.value = ''
+    await nextTick()
+    resizeInput()
+    input.value?.focus()
+  } catch {
+    toast.error(t('chat.edit.failed'))
+  } finally {
+    sending.value = false
+  }
+}
+
 async function send() {
   if (props.disabled || busy.value) return
   if (uploading.value > 0) {
@@ -133,22 +234,22 @@ async function send() {
   const current = currentRichText()
   const error = validateRichText(current)
   if (error) {
-    toast.error(
-      error === 'too_long'
-        ? t('chat.text.too.long')
-        : error === 'too_many_entities'
-          ? t('chat.entities.too.many')
-          : t('chat.text.invalid'),
-    )
+    reportRichError(error)
+    return
+  }
+  if (props.editing) {
+    await submitEdit(current)
     return
   }
   const ids = attachments.value.map((a) => a.id)
   if (!current.text && !ids.length) return
-  if (hasVoice.value) {
-    if (current.text) {
-      toast.error(t('voice.alone'))
-      return
-    }
+  if (hasVoice.value && current.text) {
+    toast.error(t('voice.alone'))
+    return
+  }
+  if (hasFile.value && current.text) {
+    toast.error(t('chat.file.alone'))
+    return
   }
   sending.value = true
   try {
@@ -162,10 +263,12 @@ async function send() {
         url: e.url,
       })),
       attachmentIds: ids,
+      ...(props.replyTo ? { replyToMessageId: props.replyTo.id } : {}),
     })
     text.value = ''
     clearAttachments()
     emit('sent')
+    if (props.replyTo) emit('cancel-reply')
     await nextTick()
     resizeInput()
     input.value?.focus()
@@ -181,6 +284,20 @@ watch(text, (next, previous) => {
   void nextTick(resizeInput)
 })
 
+watch(
+  () => props.editing?.id,
+  (id, previous) => {
+    if (id && props.editing) {
+      text.value = props.editing.text
+      clearAttachments()
+    } else if (previous) {
+      text.value = ''
+      clearAttachments()
+    }
+    void nextTick(resizeInput)
+  },
+)
+
 onMounted(() => {
   void nextTick(resizeInput)
 })
@@ -192,25 +309,66 @@ onMounted(() => {
       class="overflow-hidden rounded-xl border bg-card transition-[border-color,box-shadow] duration-200 focus-within:border-primary/50 focus-within:shadow-[0_0_0_3px_color-mix(in_oklch,var(--primary)_12%,transparent)]"
       :class="props.disabled ? 'opacity-60' : ''"
     >
-      <div class="no-scrollbar flex items-center gap-1 overflow-x-auto border-b px-1.5 py-1">
-        <input
-          ref="fileInput"
-          type="file"
-          class="hidden"
-          accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
-          multiple
-          @change="onPick"
-        />
+      <div v-if="props.editing" class="flex items-center gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs">
+        <Pencil class="size-3.5 shrink-0 text-primary" />
+        <span class="shrink-0 font-medium">{{ $t('chat.edit.title') }}</span>
+        <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ props.editing.text }}</span>
         <button
           type="button"
-          class="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-muted hover:text-foreground active:scale-90 disabled:pointer-events-none disabled:opacity-40"
-          :disabled="pickDisabled"
-          :aria-label="t('chat.attach')"
-          :title="t('chat.attach')"
-          @click="fileInput?.click()"
+          class="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground"
+          :aria-label="$t('chat.edit.cancel')"
+          @click="emit('cancel-edit')"
         >
-          <Paperclip class="size-4" />
+          <X class="size-3.5" />
         </button>
+      </div>
+      <div v-else-if="props.replyTo" class="flex items-center gap-2 border-b bg-muted/30 px-3 py-1.5 text-xs">
+        <Reply class="size-3.5 shrink-0 text-primary" />
+        <span class="shrink-0 font-medium">{{ $t('chat.reply.title') }}</span>
+        <span class="min-w-0 flex-1 truncate text-muted-foreground">{{ replySummary }}</span>
+        <button
+          type="button"
+          class="grid size-6 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground"
+          :aria-label="$t('chat.reply.cancel')"
+          @click="emit('cancel-reply')"
+        >
+          <X class="size-3.5" />
+        </button>
+      </div>
+
+      <div class="no-scrollbar flex items-center gap-1 overflow-x-auto border-b px-1.5 py-1">
+        <template v-if="!props.editing">
+          <input
+            ref="fileInput"
+            type="file"
+            class="hidden"
+            accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+            multiple
+            @change="onPick"
+          />
+          <button
+            type="button"
+            class="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-muted hover:text-foreground active:scale-90 disabled:pointer-events-none disabled:opacity-40"
+            :disabled="pickDisabled"
+            :aria-label="t('chat.attach')"
+            :title="t('chat.attach')"
+            @click="fileInput?.click()"
+          >
+            <Paperclip class="size-4" />
+          </button>
+          <input ref="docInput" type="file" class="hidden" :accept="FILE_ACCEPT" @change="onPickFile" />
+          <button
+            type="button"
+            class="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-muted hover:text-foreground active:scale-90 disabled:pointer-events-none disabled:opacity-40"
+            :disabled="fileDisabled"
+            :aria-label="t('chat.file.send')"
+            :title="t('chat.file.send')"
+            @click="docInput?.click()"
+          >
+            <File class="size-4" />
+          </button>
+          <StickerPicker :disabled="stickerDisabled" @send="onSticker" />
+        </template>
         <button
           type="button"
           class="grid size-9 shrink-0 place-items-center rounded-lg transition-[background-color,color,transform] duration-150 active:scale-90 disabled:pointer-events-none disabled:opacity-40"
@@ -231,7 +389,7 @@ onMounted(() => {
       </div>
 
       <TransitionGroup
-        v-if="attachments.length"
+        v-if="!props.editing && attachments.length"
         name="attachments"
         tag="div"
         class="no-scrollbar relative flex items-start gap-2 overflow-x-auto px-2 pt-2 pb-1"
@@ -249,21 +407,31 @@ onMounted(() => {
           >
             <X class="size-3" />
           </button>
-          <img
-            v-if="item.kind === 'image' && item.previewUrl"
-            :src="item.previewUrl"
-            alt=""
-            class="size-16 rounded object-cover"
-          />
-          <div
-            v-else
-            class="grid size-16 place-items-center rounded bg-muted text-center text-[10px] leading-tight text-muted-foreground"
-          >
-            <template v-if="item.kind === 'voice'">
-              {{ t('chat.voice.short') }} {{ Math.round((item.durationMs || 0) / 1000) }}s
-            </template>
-            <template v-else>{{ t('chat.video.short') }}</template>
-          </div>
+          <template v-if="item.kind === 'file'">
+            <div class="grid size-16 place-items-center rounded bg-muted text-muted-foreground">
+              <FileText class="size-6" />
+            </div>
+            <span class="w-full truncate text-center text-muted-foreground" :title="item.filename">
+              {{ item.filename || t('chat.file.send') }}
+            </span>
+          </template>
+          <template v-else>
+            <img
+              v-if="item.kind === 'image' && item.previewUrl"
+              :src="item.previewUrl"
+              alt=""
+              class="size-16 rounded object-cover"
+            />
+            <div
+              v-else
+              class="grid size-16 place-items-center rounded bg-muted text-center text-[10px] leading-tight text-muted-foreground"
+            >
+              <template v-if="item.kind === 'voice'">
+                {{ t('chat.voice.short') }} {{ Math.round((item.durationMs || 0) / 1000) }}s
+              </template>
+              <template v-else>{{ t('chat.video.short') }}</template>
+            </div>
+          </template>
           <span class="truncate text-muted-foreground">{{ formatBytes(item.size) }}</span>
         </div>
       </TransitionGroup>
@@ -274,12 +442,12 @@ onMounted(() => {
           v-model="text"
           rows="1"
           class="min-h-10 max-h-44 flex-1 resize-none self-center bg-transparent px-1 py-2 text-sm leading-relaxed outline-none placeholder:text-muted-foreground disabled:opacity-60"
-          :disabled="inputDisabled"
-          :placeholder="hasVoice ? '' : t('chat.placeholder')"
+          :disabled="inputDisabled && !props.editing"
+          :placeholder="hasVoice || hasFile || props.editing ? '' : t('chat.placeholder')"
           @keydown="onKeydown"
         />
 
-        <VoiceRecorderBar :disabled="micDisabled" @recorded="onRecorded" />
+        <VoiceRecorderBar v-if="!props.editing" :disabled="micDisabled" @recorded="onRecorded" />
 
         <UiButton
           type="button"

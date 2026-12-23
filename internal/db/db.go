@@ -34,6 +34,8 @@ var Models = []any{
 	&Message{},
 	&MessageEntity{},
 	&Attachment{},
+	&StickerPack{},
+	&Sticker{},
 	&Post{},
 	&PostAudience{},
 	&PostLike{},

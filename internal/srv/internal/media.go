@@ -339,12 +339,27 @@ func AttachmentMaxSize(kind Kind) int64 {
 	return int64(conf.App.MediaMaxSize) * 1024 * 1024
 }
 
-// SaveAttachment validates a private message/moment attachment (image, video or
-// voice WAV) and stores it under conf.App.RPrivate with its db row. It never
-// touches the public media directory.
+// StickerInUse reports whether any sticker (including archived ones) points at
+// the given media URL. A failed lookup returns false for the same reason as
+// AvatarInUse.
+func StickerInUse(url string) bool {
+	if url == "" {
+		return false
+	}
+	var count int64
+	if err := db.Tx.Model(&db.Sticker{}).Where("url = ?", url).Count(&count).Error; err != nil {
+		log.Warn("count sticker usage: ", err)
+		return false
+	}
+	return count > 0
+}
+
+// SaveAttachment validates a private message/moment attachment (image, video,
+// voice WAV or file) and stores it under conf.App.RPrivate with its db row. It
+// never touches the public media directory.
 func SaveAttachment(c fiber.Ctx, file *multipart.FileHeader, kind Kind, userID uint) (*db.Attachment, error) {
 	cf, ok := kindConfs[kind]
-	if !ok || kind == KindFile {
+	if !ok {
 		return nil, &fext.Fail{Code: AttachmentInvalid, Message: "unsupported attachment kind"}
 	}
 	suffix := strings.ToLower(filepath.Ext(file.Filename))
@@ -355,7 +370,11 @@ func SaveAttachment(c fiber.Ctx, file *multipart.FileHeader, kind Kind, userID u
 		return nil, &fext.Fail{Code: InvalidMedia, Message: "file too large"}
 	}
 	mime := sniffMIME(file)
-	if !slices.Contains(cf.mimes, mime) {
+	if kind == KindFile {
+		if !safeFileMIME(mime) {
+			return nil, &fext.Fail{Code: InvalidMedia, Message: "file type not allowed"}
+		}
+	} else if !slices.Contains(cf.mimes, mime) {
 		return nil, &fext.Fail{Code: InvalidMedia, Message: "file content does not match its extension"}
 	}
 	var durationMs int64
@@ -383,6 +402,7 @@ func SaveAttachment(c fiber.Ctx, file *multipart.FileHeader, kind Kind, userID u
 		MIME:       mime,
 		Size:       file.Size,
 		DurationMs: durationMs,
+		Name:       truncateName(file.Filename),
 	}
 	if err := db.Tx.Save(&v).Error; err != nil {
 		if remErr := os.Remove(dest); remErr != nil {
