@@ -79,7 +79,7 @@
 ### 初始化
 
 ```bash
-# First-time setup (install dependencies, init submodules)
+# First-time setup (install dependencies)
 ./main.sh init
 
 # Copy config/env templates into place (deploy.conf / conf.toml / conf.server.toml are gitignored)
@@ -100,8 +100,7 @@
 
 ```bash
 # Rename the template to your project name.
-# renewal 会去掉 git 子模块绑定：web/packages/natholdallas 会被下载为普通文件
-# 放进新仓库（不再有 .gitmodules）。
+# renewal 会把 web/packages/natholdallas 保留为普通跟踪文件。
 # no-backup skips the pre-renewal git bundle + conf.toml copy (the clone's
 # template history is not worth keeping; use it only on a throwaway clone).
 ./main.sh renewal my-awesome-project no-backup
@@ -135,9 +134,9 @@
 ```
 
 > `./main.sh dev` 首次启动会分配一个空闲端口槽（20000–29999：api + 每个
-> `apps[]` 一个端口），写入 gitignored 的 `.dev.local`（含 `DEV_API_URL`、
+> `apps[]` 一个端口），写入 `${XDG_CACHE_HOME:-$HOME/.cache}/<pname>-dev-data-<仓库路径哈希>`（含 `DEV_API_URL`、
 > `DEV_USR_URL`、`DEV_ADM_URL` 等），改写本地 `conf.toml`（`[app] port` 与
-> `[cors] dev`），并给前端注入 `DEV_PORT` / `NUXT_PUBLIC_API_BASE`。tmux
+> `[cors] dev`），并给前端注入 `PORT` / `NUXT_PUBLIC_API_BASE`。tmux
 > 会话名为 `<pname>-<repo-hash>`（窗口 0 是 gowatch 的 Go 后端热重载，
 > 之后每个应用一个窗口），多个项目/克隆可以并行而不会抢 3000/3001/8080。
 > 重启尽量沿用原端口槽；再次执行 `./main.sh dev` 会复用健康实例。
@@ -402,7 +401,7 @@ tarot/
 │   │       └── 📁 src-tauri/   #    Tauri 壳 + Android 工程
 │   └── 📁 packages/            # Shared workspace packages
 │       ├── 📁 apiclient/       #  alova/wormhole SDK generator (swagger → SDK)
-│       └── 📁 natholdallas/    #  Shared Nuxt modules（子模块；renewal 后转为普通文件）
+│       └── 📁 natholdallas/    #  Shared Nuxt modules（vendored，普通跟踪文件）
 ├── 📁 assets/                  # Templates & service units
 │   ├── run.service             # Systemd service unit template
 │   ├── conf.toml               # Default config template

@@ -9,7 +9,6 @@
 - **API/swagger change:** run `./main.sh docs` (swag + SDK generation).
 - **Frontend change:** run `pnpm lint` from `web/` (or `pnpm lint:fix`); fix every warning and error.
 - **Never hand-edit generated files:** `docs/`, `web/packages/sdk/src/{usr,adm}/`, `.nuxt/`, `dist/`, `bin/backend`. The generated SDK directories and `docs/` are gitignored.
-- **Never modify submodule code.** Every path listed in `.gitmodules` — currently `web/packages/natholdallas` (separate repo) — is read-only: never edit, generate into, format, commit, or otherwise change files there, even if a task appears to need it. If a change there seems required, stop and **ask the user first**: state what must change, why, and the alternatives (workaround in this repo vs. editing the submodule), then wait for approval. Do not touch it as a side effect of an unrelated task.
 - **Never write `_ = expr`** to discard a value/error. Handle, log, or propagate it.
 - **Do not edit `main.sh` to add servers/apps.** Edit `deploy.conf`.
 - **Docs follow architecture:** any change that adds, moves, or removes packages, directories, or entrypoints (e.g. deleting a module, merging one into `main.go`) MUST update the project-structure/architecture sections of BOTH `README.md` and `README-CN.md` in the same change, keeping them in sync. `AGENTS.md` documents the repo for agents; it is never a substitute for the user-facing READMEs.
@@ -19,31 +18,31 @@
 
 ## Local dev / browser checks
 
-- Each repo owns one dev instance recorded in the gitignored `.dev.local`
+- Each repo owns one dev instance recorded in the XDG cache file `${XDG_CACHE_HOME:-$HOME/.cache}/<pname>-dev-data-<repo-path-hash>` (a legacy repo-local `.dev.local` is migrated automatically)
   (`DEV_SESSION`, `DEV_API_PORT`, `DEV_API_URL`, `DEV_APP_*`, and
   `DEV_<APP>_{PORT,URL}` aliases such as `DEV_USR_URL`). `./main.sh dev` is
   idempotent: a healthy instance is reused; stale state is cleaned; ports come
   from a free slot in 20000–29999 (api + one port per `apps[]` entry) and are
   wired into local `conf.toml` (`[app] port`, `[cors] dev`) and the frontend
-  launch (`DEV_PORT`, `NUXT_PUBLIC_API_BASE`). The tmux session is
+  launch (`PORT`, `NUXT_PUBLIC_API_BASE`). The tmux session is
   `${pname}-<repo-path-hash>` so clones do not collide.
 - Before any test or browser check, run `./main.sh dev status`:
   - exit 0: this repo's instance is healthy — reuse it and take URLs from
-    `.dev.local` / the status output.
+    `./main.sh dev status`.
   - exit 2: not running — run `./main.sh dev`; it starts tmux, patches the
-    local config, waits for readiness, and writes `.dev.local`.
+    local config, waits for readiness, and writes the state file under `${XDG_CACHE_HOME:-$HOME/.cache}`.
   - exit 1: this repo's instance is unhealthy (or a legacy `$pname` session
     belongs to this repo) — do not start a duplicate and do not kill
     processes; report the status output or use `./main.sh dev restart`.
 - Open pages with `./main.sh dev open [app|api]`: no argument opens every app
   in `apps[]`; an app name opens just that app; `api` opens `/doc/api/v1`.
-  Tests must take URLs from `.dev.local` / `dev status`; never hardcode
+  Tests must take URLs from `./main.sh dev status`; never hardcode
   3000/3001/8080.
 - Never start servers directly for testing: no `pnpm dev`, `nuxt dev`,
   `gowatch`, `./bin/backend`, `tmux new-session`, or `pnpm dev:tauri`.
   Never reuse or kill a tmux session or port owner from another repo;
   `dev stop|restart` only touches the session recorded in this repo's
-  `.dev.local` (or a verified legacy `$pname` session of this repo).
+  XDG cache state file (or a verified legacy `$pname` session of this repo).
 - Web tests are the gate for UI/business logic. For Tauri spot checks use
   `./main.sh dev tauri [usr|adm]` (attaches to the running dev frontend via a
   `--config` override); Tauri-only contracts (opener, dialogs, CSP, tauri
@@ -71,7 +70,7 @@ web/apps/usr    default port 3000 (./main.sh dev assigns a per-repo slot) — sh
 web/apps/adm    default port 3001 (./main.sh dev assigns a per-repo slot) — Vuetify 4 + Tailwind utilities + Tauri v2
 web/packages/apiclient  swagger → SDK generator (not a Nuxt module)
 web/packages/sdk        @sdk/client: hand-written runtime + generated SDK
-web/packages/natholdallas  optional shared Nuxt modules (vendored by renewal)
+web/packages/natholdallas  optional shared Nuxt modules (vendored as regular tracked files)
 ```
 
 ## Configuration (`deploy.conf`)
@@ -87,7 +86,7 @@ web/packages/natholdallas  optional shared Nuxt modules (vendored by renewal)
 - `use_rsync`: `true`=rsync, `false`=scp; the tool must exist locally.
 - Derived, never configured: API upstream from `conf.toml` `[app] port`; nginx body limit from `[app] body-limit` (MB). Override with `WEB_API_ADDR`/`CLIENT_MAX_BODY`.
 - `skip-build` refuses artifacts whose `dist/.built-for` marker does not match the target server/API base/site URL; `allow-placeholder-env` bypasses the guard that rejects `localhost`/`example.com`.
-- `./main.sh renewal <name>` renames the whole project, rewrites text files/directories, re-inits git, and is irreversible; it refuses on a dirty worktree and backs up by default (`no-backup` skips). Renewal downloads `web/packages/natholdallas` as regular files so the new repo has no `.gitmodules` or submodule binding.
+- `./main.sh renewal <name>` renames the whole project, rewrites text files/directories, re-inits git, and is irreversible; it refuses on a dirty worktree and backs up by default (`no-backup` skips). Renewal keeps the vendored `web/packages/natholdallas` files as regular tracked files.
 
 ## Go specifics
 
@@ -196,11 +195,11 @@ func ListUser(c fiber.Ctx) error {
 
 - pnpm; version pinned in `web/package.json` `packageManager` (enforced by corepack). Workspace: `apps/*`, `packages/*`, `packages/natholdallas/*`.
 - Prod build: `pnpm generate` (SSG, `--dotenv .env.production`), not `nuxt build`. Root `pnpm gen` runs both apps in parallel; `pnpm gen:api` regenerates the SDK. Both apps set `ssr: false`.
-- Prettier: no semis, single quotes, 120 print width, 2 spaces. Run `pnpm format` from `web/`. `.prettierignore` must keep excluding `packages/natholdallas` (submodule) and `**/src-tauri/target`/`gen` (build output).
+- Prettier: no semis, single quotes, 120 print width, 2 spaces. Run `pnpm format` from `web/`. `.prettierignore` must keep excluding `packages/natholdallas` (vendored shared modules) and `**/src-tauri/target`/`gen` (build output).
 - ESLint is generated by Nuxt (`.nuxt/eslint.config.mjs`) and imported per app. `pnpm lint` = `pnpm check:locale && pnpm format:check && pnpm -r --no-bail run lint`; fix every warning/error. `pnpm lint:fix` autofixes.
 - Env: `NUXT_PUBLIC_API_BASE`, `NUXT_PUBLIC_SITE_URL`, `ENABLE_PWA`, `ENABLE_SEO`. `.env`/`.env.production` come from `assets/nuxt.env*` via `copyfile` (only when absent; `force` overwrites). Deploy rejects `localhost`/`example.com` API bases unless `allow-placeholder-env`; use `NUXT_PUBLIC_API_BASE=same-origin` for a single-host reverse-proxied deployment.
 - Auth store: `{ id, accessToken }` in memory only; refresh token is the HttpOnly cookie. `$restore()` trades the cookie once per page load (never during `nuxt generate`), `$refresh()` is single-flight, `$clear()` drops state, `$signOut(skipServer?)` clears then revokes. `app/middleware/auth.global.ts` guards every route; public pages are `entrance` and `oauth-google`.
-- Shared modules are optional; an app loads only what it lists. Modules must not assign `runtimeConfig.public.*` (it overrides the app) and must declare every import. `infra` installs `@nuxtjs/seo`/`@vite-pwa/nuxt` only when `ENABLE_SEO`/`ENABLE_PWA`; do not install them disabled (the SEO prerender pipeline breaks SPA/SSG). The i18n base dict lives in the submodule; do not edit it.
+- Shared modules are optional; an app loads only what it lists. Modules must not assign `runtimeConfig.public.*` (it overrides the app) and must declare every import. `infra` installs `@nuxtjs/seo`/`@vite-pwa/nuxt` only when `ENABLE_SEO`/`ENABLE_PWA`; do not install them disabled (the SEO prerender pipeline breaks SPA/SSG). The i18n base dict lives in the vendored shared modules; do not edit it.
 - Tauri: `src-tauri/` per app (crate `tarot`/`tarot-adm`, id `com.tarot.<app>`); `frontendDist: ../dist/public`, `devUrl` = app port, `appDirectoriesOverride` = `$DATA/tarot/<app>`. Allow webview origins in `[cors]`: `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost` (exact). `window.open` is a no-op in the webview (adm uses `tauri-plugin-opener`; usr hides Google/Telegram OAuth). Android in `gen/android` is committed; cleartext HTTP is debug-only; build with `ANDROID_HOME` set (`pnpm exec tauri android dev`, add `TAURI_DEV_HOST=<lan-ip>` for a device); iOS needs macOS/Xcode. `target/` and `gen/schemas/` are ignored; `Cargo.lock` and `gen/android` are committed.
 - Tests: `nuxi test` from the app dir; per-app `.nuxtrc` pins `@nuxt/test-utils`.
 

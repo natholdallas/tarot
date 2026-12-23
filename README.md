@@ -79,7 +79,7 @@
 ### Initialize
 
 ```bash
-# First-time setup (install dependencies, init submodules)
+# First-time setup (install dependencies)
 ./main.sh init
 
 # Copy config/env templates into place (deploy.conf / conf.toml / conf.server.toml are gitignored)
@@ -100,8 +100,7 @@
 
 ```bash
 # Rename the template to your project name.
-# renewal drops the git submodule binding: web/packages/natholdallas is
-# downloaded into the new repo as regular files (no .gitmodules).
+# renewal keeps web/packages/natholdallas as regular tracked files.
 # no-backup skips the pre-renewal git bundle + conf.toml copy (the clone's
 # template history is not worth keeping; use it only on a throwaway clone).
 ./main.sh renewal my-awesome-project no-backup
@@ -135,9 +134,9 @@ each config's `[db]` name — use `rename` instead of the destructive `renewal`:
 ```
 
 > `./main.sh dev` allocates a free port slot (20000–29999: api + one port per
-> app) the first time, stores it in the gitignored `.dev.local` (with
+> app) the first time, stores it in `${XDG_CACHE_HOME:-$HOME/.cache}/<pname>-dev-data-<repo-hash>` (with
 > `DEV_API_URL`, `DEV_USR_URL`, `DEV_ADM_URL`, ...), patches the local
-> `conf.toml` (`[app] port` and `[cors] dev`), and injects `DEV_PORT` /
+> `conf.toml` (`[app] port` and `[cors] dev`), and injects `PORT` /
 > `NUXT_PUBLIC_API_BASE` into each frontend. The tmux session is
 > `<pname>-<repo-hash>` (window 0 is Go backend hot-reload via gowatch, then
 > one window per app), so multiple projects/clones can run side by side
@@ -411,7 +410,7 @@ tarot/
 │   │       └── 📁 src-tauri/   #    Tauri shell + Android project
 │   └── 📁 packages/            # Shared workspace packages
 │       ├── 📁 apiclient/       #  alova/wormhole SDK generator (swagger → SDK)
-│       └── 📁 natholdallas/    #  Shared Nuxt modules (submodule; vendored by renewal)
+│       └── 📁 natholdallas/    #  Shared Nuxt modules (vendored as regular files)
 ├── 📁 assets/                  # Templates & service units
 │   ├── run.service             # Systemd service unit template
 │   ├── conf.toml               # Default config template
