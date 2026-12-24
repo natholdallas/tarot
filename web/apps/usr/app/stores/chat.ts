@@ -12,6 +12,8 @@ import type {
 type TypingEntry = { userId: number; at: number }
 type Preference = { conversationId?: number; pinned?: boolean; muted?: boolean }
 
+const MESSAGE_PAGE_SIZE = 20
+
 function sortByActivity(a: Conversation, b: Conversation) {
   if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
   const at = a.lastMessageAt ? Date.parse(a.lastMessageAt) : 0
@@ -92,7 +94,10 @@ export const useChatStore = defineStore('chat', () => {
     if (loadingMessages.value[convId]) return
     loadingMessages.value = { ...loadingMessages.value, [convId]: true }
     try {
-      const data = await api.chat.listMessages(convId, before ? { before, limit: 50 } : { limit: 50 })
+      const data = await api.chat.listMessages(
+        convId,
+        before ? { before, limit: MESSAGE_PAGE_SIZE } : { limit: MESSAGE_PAGE_SIZE },
+      )
       const incoming = data.content ?? []
       if (!before) {
         messagesByConv.value = { ...messagesByConv.value, [convId]: [...incoming] }
@@ -133,7 +138,7 @@ export const useChatStore = defineStore('chat', () => {
     if (loadingMessages.value[convId]) return
     loadingMessages.value = { ...loadingMessages.value, [convId]: true }
     try {
-      const data = await api.chat.listMessages(convId, { after: afterId, limit: 50 })
+      const data = await api.chat.listMessages(convId, { after: afterId, limit: MESSAGE_PAGE_SIZE })
       const incoming = data.content ?? []
       const existing = messagesByConv.value[convId] ?? []
       const seen = new Set(existing.map((m) => m.id))
@@ -183,6 +188,11 @@ export const useChatStore = defineStore('chat', () => {
   async function $recall(convId: number, messageId: number) {
     await api.chat.recallMessage(convId, messageId)
     $applyRecalled({ conversationId: convId, messageId })
+  }
+
+  async function $hide(convId: number, messageId: number) {
+    await api.chat.hideMessage(convId, messageId)
+    $applyHidden({ conversationId: convId, messageId })
   }
 
   async function $createPrivate(userId: number): Promise<ConversationDetail> {
@@ -298,6 +308,22 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  function $applyHidden(data: { conversationId?: number; messageId?: number }) {
+    if (typeof data?.conversationId !== 'number' || typeof data?.messageId !== 'number') return
+    const { conversationId, messageId } = data
+    const list = messagesByConv.value[conversationId]
+    if (list?.some((m) => m.id === messageId)) {
+      messagesByConv.value = {
+        ...messagesByConv.value,
+        [conversationId]: list.filter((m) => m.id !== messageId),
+      }
+    }
+    const conv = conversations.value.find((c) => c.id === conversationId)
+    if (conv?.lastMessage?.id === messageId) {
+      void $loadConversations(true)
+    }
+  }
+
   function $applyRead(data: { conversationId?: number }) {
     if (typeof data?.conversationId !== 'number') return
     const conv = conversations.value.find((c) => c.id === data.conversationId)
@@ -307,10 +333,7 @@ export const useChatStore = defineStore('chat', () => {
   async function $onConversationChanged(data: { conversationId?: number }) {
     if (typeof data?.conversationId !== 'number') return
     const id = data.conversationId
-    const nextDetails = { ...details.value }
-    Reflect.deleteProperty(nextDetails, id)
-    details.value = nextDetails
-    if (activeId.value === id) {
+    if (activeId.value === id || details.value[id]) {
       await $loadDetail(id, true).catch(() => undefined)
     }
     await $loadConversations(true).catch(() => undefined)
@@ -410,11 +433,13 @@ export const useChatStore = defineStore('chat', () => {
     $setPreference,
     $markRead,
     $recall,
+    $hide,
     $createPrivate,
     $applyMessage,
     $applyEdited,
     $applyPreference,
     $applyRecalled,
+    $applyHidden,
     $applyRead,
     $onConversationChanged,
     $onConversationRemoved,

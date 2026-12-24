@@ -68,7 +68,8 @@ type Mode
 
 interface PrependRestore {
   element: HTMLElement
-  viewportTop: number
+  topOffset: number
+  bottomOffset: number
 }
 
 interface PendingScrollToMessage {
@@ -141,8 +142,11 @@ function getElementOffsetTop(element: HTMLElement, viewport: HTMLElement): numbe
   return elementRect.top - viewportRect.top + viewport.scrollTop
 }
 
-function getRelativeTop(element: HTMLElement, viewport: HTMLElement): number {
-  return element.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+function getElementOffsets(element: HTMLElement, viewport: HTMLElement): { top: number, bottom: number } {
+  const elementRect = element.getBoundingClientRect()
+  const viewportRect = viewport.getBoundingClientRect()
+  const base = viewportRect.top - viewport.scrollTop
+  return { top: elementRect.top - base, bottom: elementRect.bottom - base }
 }
 
 function measureContentHeight({
@@ -159,8 +163,9 @@ function measureContentHeight({
   const viewportRect = viewport.getBoundingClientRect()
   const scrollTop = viewport.scrollTop
   let height = padding.start + padding.end
-  for (const child of children) {
-    const rect = child.getBoundingClientRect()
+  const last = children.at(-1)
+  if (last) {
+    const rect = last.getBoundingClientRect()
     height = Math.max(height, rect.bottom - viewportRect.top + scrollTop + padding.end)
   }
   return height
@@ -341,14 +346,21 @@ function findFirstVisibleMessage({
   viewport: HTMLElement
 }): HTMLElement | null {
   const viewportRect = viewport.getBoundingClientRect()
-  for (const child of getMessageChildren(content, spacer)) {
-    if (!child.dataset.messageId)
-      continue
-    const rect = child.getBoundingClientRect()
-    if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom)
-      return child
+  const children = getMessageChildren(content, spacer).filter(child => child.dataset.messageId)
+  let low = 0
+  let high = children.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    const rect = children[mid]!.getBoundingClientRect()
+    if (rect.bottom > viewportRect.top)
+      high = mid
+    else
+      low = mid + 1
   }
-  return null
+  const candidate = children[low]
+  if (!candidate)
+    return null
+  return candidate.getBoundingClientRect().top < viewportRect.bottom ? candidate : null
 }
 
 // -----------------------------------------------------------------------------
@@ -591,7 +603,8 @@ function createEngine(props: MessageScrollerProviderProps) {
       spacer,
       viewport,
     }))
-    prependRestore = { element, viewportTop: getRelativeTop(element, viewport) }
+    const offsets = getElementOffsets(element, viewport)
+    prependRestore = { element, topOffset: offsets.top, bottomOffset: offsets.bottom }
     mode = keepPreviousPeek ? "anchored-to-message" : "settling-jump"
     streamingTurn = keepPreviousPeek ? element : null
     scrollTo(targetScrollTop, { behavior })
@@ -643,11 +656,28 @@ function createEngine(props: MessageScrollerProviderProps) {
   function applyPrependRestore(): boolean {
     if (!prependRestore || !viewport || !prependRestore.element.isConnected)
       return false
-    const delta = getRelativeTop(prependRestore.element, viewport) - prependRestore.viewportTop
+    const offsets = getElementOffsets(prependRestore.element, viewport)
+    const delta = offsets.bottom - prependRestore.bottomOffset
     if (Math.abs(delta) <= SCROLL_EPSILON)
       return false
     viewport.scrollTop += delta
-    prependRestore.viewportTop = getRelativeTop(prependRestore.element, viewport)
+    prependRestore.topOffset = offsets.top
+    prependRestore.bottomOffset = offsets.bottom
+    scheduleStateCommit()
+    scheduleVisibilitySync()
+    return true
+  }
+
+  function applyResizeRestore(): boolean {
+    if (!prependRestore || !viewport || !prependRestore.element.isConnected)
+      return false
+    const offsets = getElementOffsets(prependRestore.element, viewport)
+    const delta = offsets.top - prependRestore.topOffset
+    if (Math.abs(delta) <= SCROLL_EPSILON)
+      return false
+    viewport.scrollTop += delta
+    prependRestore.topOffset = offsets.top
+    prependRestore.bottomOffset = offsets.bottom
     scheduleStateCommit()
     scheduleVisibilitySync()
     return true
@@ -659,9 +689,12 @@ function createEngine(props: MessageScrollerProviderProps) {
       return
     }
     const element = findFirstVisibleMessage({ content, spacer, viewport })
-    prependRestore = element
-      ? { element, viewportTop: getRelativeTop(element, viewport) }
-      : null
+    if (!element) {
+      prependRestore = null
+      return
+    }
+    const offsets = getElementOffsets(element, viewport)
+    prependRestore = { element, topOffset: offsets.top, bottomOffset: offsets.bottom }
   }
 
   function schedulePrependFlush() {
@@ -769,7 +802,7 @@ function createEngine(props: MessageScrollerProviderProps) {
   function handleContentChange() {
     if (!content)
       return
-    const children = getMessageChildren(content, spacer)
+    const children = getMessageChildren(content, spacer).filter(child => child.dataset.messageId)
     const previousCount = itemCount
     const previousFirst = firstItem
     itemCount = children.length
@@ -794,6 +827,13 @@ function createEngine(props: MessageScrollerProviderProps) {
       // spacer) held instead of yanked to the end.
       if (autoScroll() && previousSpacerHeight > 0 && spacerHeight === 0)
         scrollToEnd({ behavior: "auto" })
+      return
+    }
+    if (
+      mode !== "anchored-to-message"
+      && mode !== "settling-jump"
+      && applyResizeRestore()
+    ) {
       return
     }
     scheduleStateCommit()

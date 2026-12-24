@@ -83,21 +83,6 @@
   opacity: 0;
 }
 
-/* chat message entrance */
-@keyframes usr-message-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.anim-message-in {
-  animation: usr-message-in 0.26s cubic-bezier(0.23, 1, 0.32, 1) both;
-}
-
 /* staggered list rows */
 @keyframes usr-list-in {
   from {
@@ -110,7 +95,7 @@
   }
 }
 .anim-list-in {
-  animation: usr-list-in 0.3s cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation: usr-list-in 0.3s cubic-bezier(0.23, 1, 0.32, 1) backwards;
   animation-delay: calc(var(--i, 0) * 24ms);
 }
 

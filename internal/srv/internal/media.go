@@ -395,6 +395,15 @@ func SaveAttachment(c fiber.Ctx, file *multipart.FileHeader, kind Kind, userID u
 	if err := c.SaveFile(file, dest); err != nil {
 		return nil, &fext.Fail{Status: fiber.StatusInternalServerError, System: err}
 	}
+	var width, height int
+	if kind == KindImage {
+		w, h, err := attach.ImageDimensions(dest)
+		if err != nil {
+			log.Warn("read attachment dimensions: ", err)
+		} else {
+			width, height = w, h
+		}
+	}
 	v := db.Attachment{
 		OwnerID:    userID,
 		Kind:       string(kind),
@@ -402,6 +411,8 @@ func SaveAttachment(c fiber.Ctx, file *multipart.FileHeader, kind Kind, userID u
 		MIME:       mime,
 		Size:       file.Size,
 		DurationMs: durationMs,
+		Width:      width,
+		Height:     height,
 		Name:       truncateName(file.Filename),
 	}
 	if err := db.Tx.Save(&v).Error; err != nil {

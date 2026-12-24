@@ -75,6 +75,7 @@ func ListFriends(c fiber.Ctx) error {
 	}
 	var users []db.User
 	if err := db.Tx.Table("users AS u").
+		Select("u.*").
 		Joins("JOIN friendships f ON f.friend_id = u.id").
 		Where("f.user_id = ?", viewer).
 		Order("u.username ASC").

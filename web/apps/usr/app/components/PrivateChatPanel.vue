@@ -5,7 +5,6 @@ import type { ConversationDetail } from '@sdk/client/usr'
 
 const props = defineProps<{ detail: ConversationDetail }>()
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ search: [] }>()
 
 const app = useAppStore()
 const contact = useContactStore()
@@ -50,7 +49,7 @@ watch(open, (value) => {
           </UiButton>
         </section>
 
-        <ChatPreferences :detail="props.detail" @search="emit('search')" />
+        <ChatPreferences :detail="props.detail" />
       </div>
     </UiSheetContent>
   </UiSheet>

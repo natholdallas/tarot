@@ -286,21 +286,34 @@ onBeforeUnmount(() => {
         v-for="img in images"
         :key="img.id"
         type="button"
-        class="overflow-hidden rounded-lg border bg-muted text-left transition-[transform,border-color,box-shadow] duration-200 hover:scale-[1.01] hover:border-primary/30 hover:shadow-md active:scale-[0.99]"
-        :class="images.length === 1 ? 'w-fit max-w-md' : 'aspect-square w-full max-w-md'"
+        class="overflow-hidden rounded-lg border text-left transition-[transform,border-color,box-shadow] duration-200 hover:scale-[1.01] hover:border-primary/30 hover:shadow-md active:scale-[0.99]"
+        :class="
+          images.length === 1
+            ? img.width && img.height && !failed[img.id]
+              ? 'w-fit max-w-md bg-transparent'
+              : 'aspect-video w-full max-w-md bg-muted'
+            : 'aspect-square w-full max-w-md bg-muted'
+        "
         :aria-label="t('media.preview')"
         @click="lightbox = img"
       >
         <img
           v-if="!failed[img.id]"
           :src="urlOf(img)"
+          :width="img.width || undefined"
+          :height="img.height || undefined"
           alt=""
           loading="lazy"
+          decoding="async"
           class="block transition-transform duration-300"
-          :class="images.length === 1 ? 'max-h-80 w-auto max-w-full object-contain' : 'size-full object-cover'"
+          :class="images.length === 1 ? 'h-auto w-auto max-h-80 max-w-full object-contain' : 'size-full object-cover'"
           @error="onError(img)"
         />
-        <span v-else class="flex aspect-video w-full items-center justify-center gap-1.5 text-xs text-muted-foreground">
+        <span
+          v-else
+          class="flex items-center justify-center gap-1.5 text-xs text-muted-foreground"
+          :class="images.length === 1 ? 'aspect-video w-full' : 'size-full'"
+        >
           <ImageOff class="size-4" />{{ t('media.unavailable') }}
         </span>
       </button>

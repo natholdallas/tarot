@@ -28,6 +28,8 @@ type MessageSender struct {
 	ID       uint   `json:"id"`
 	Username string `json:"username"`
 	Avatar   string `json:"avatar"`
+	Role     string `json:"role"`
+	Tag      string `json:"tag"`
 } //	@name	UsrMessageSender
 
 func publicUser(u db.User) PublicUser {

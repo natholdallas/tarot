@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ChevronRight, Forward, Menu, Megaphone, X } from '@lucide/vue'
+import { ArrowLeft, ChevronRight, Forward, Menu, Megaphone, Search, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import type { Message, Sticker } from '@sdk/client/usr'
@@ -11,6 +11,7 @@ const chat = useChatStore()
 const contact = useContactStore()
 const realtime = useRealtimeStore()
 const app = useAppStore()
+const stickers = useStickerStore()
 const { t, locale } = useI18n()
 
 const detail = computed(() => chat.details[props.conversationId])
@@ -26,10 +27,13 @@ const selectedIds = ref<number[]>([])
 const forwardOpen = ref(false)
 const forwardIds = ref<number[]>([])
 const highlightId = ref<number | null>(null)
+const stickerSaveOpen = ref(false)
+const stickerSaveTarget = ref<Sticker | null>(null)
 const clock = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
 const selfId = computed(() => useAuthStore().id)
+const myRole = computed(() => detail.value?.role || detail.value?.group?.role || 'member')
 
 const peerRelation = computed(() => {
   const peer = detail.value?.peer
@@ -37,12 +41,16 @@ const peerRelation = computed(() => {
   return contact.relationOf(peer.id)
 })
 
+const isGroupMuted = computed(() => {
+  return detail.value?.type === 'group' && !!detail.value.group?.muteAll && myRole.value === 'member'
+})
+
 const canSend = computed(() => {
   if (!detail.value) return false
   if (detail.value.type === 'private') {
     return !!detail.value.peer && peerRelation.value === 'friend'
   }
-  return true
+  return !isGroupMuted.value
 })
 
 const typingLabel = computed(() => {
@@ -58,24 +66,18 @@ const rows = computed<Row[]>(() => {
   const list = messages.value
   const out: Row[] = []
   let lastDay = ''
-  let lastSender = -1
   for (let i = 0; i < list.length; i++) {
     const msg = list[i]!
     const day = dayKey(msg.createdAt)
     const showDay = i === 0 || day !== lastDay
-    const firstOfDay = i === 0 || showDay
-    const showName = firstOfDay || msg.senderId !== lastSender || msg.senderId !== list[i - 1]?.senderId
-    const isGroup = detail.value?.type === 'group'
-    const isSelf = msg.senderId === selfId.value
     out.push({
       msg,
       dayLabel: showDay ? formatDay(msg.createdAt) : '',
       showDay,
-      showName: isGroup && !isSelf && showName,
-      showAvatar: isGroup && !isSelf && showName,
+      showName: true,
+      showAvatar: true,
     })
     lastDay = day
-    lastSender = msg.senderId
   }
   return out
 })
@@ -98,8 +100,27 @@ function isSelf(msg: Message): boolean {
 }
 
 function canRecall(msg: Message): boolean {
-  if (!isSelf(msg) || msg.recalledAt) return false
+  if (!detail.value || msg.recalledAt) return false
+  if (detail.value.type === 'group' && (myRole.value === 'owner' || detail.value.group?.recallAdmin)) {
+    return myRole.value === 'owner' || myRole.value === 'admin'
+  }
+  if (!isSelf(msg)) return false
   return clock.value - new Date(msg.createdAt).getTime() <= 2 * 60 * 1000
+}
+
+function canEdit(msg: Message): boolean {
+  if (!detail.value || !isSelf(msg) || msg.recalledAt) return false
+  if (!['text', 'image', 'video', 'album'].includes(msg.kind)) return false
+  if (detail.value.type === 'group' && detail.value.group?.editAdmin && myRole.value === 'member') return false
+  return true
+}
+
+async function hideMessage(msg: Message) {
+  try {
+    await chat.$hide(msg.conversationId, msg.id)
+  } catch {
+    toast.error(t('chat.delete.failed'))
+  }
 }
 
 function openHeader() {
@@ -151,6 +172,11 @@ function toggleSelect(msg: Message) {
 function exitSelect() {
   selecting.value = false
   selectedIds.value = []
+}
+
+function openStickerSave(sticker: Sticker) {
+  stickerSaveTarget.value = sticker
+  stickerSaveOpen.value = true
 }
 
 function openForward(msg: Message) {
@@ -263,11 +289,11 @@ watch(
 watch(messages, (list) => {
   if (replyTo.value) {
     const target = list.find((m) => m.id === replyTo.value!.id)
-    if (target?.recalledAt) replyTo.value = null
+    if (!target || target.recalledAt) replyTo.value = null
   }
   if (editing.value) {
     const target = list.find((m) => m.id === editing.value!.id)
-    if (target?.recalledAt) editing.value = null
+    if (!target || target.recalledAt) editing.value = null
   }
 })
 
@@ -283,6 +309,7 @@ watch(
     privatePanelOpen.value = false
     announcementOpen.value = false
     highlightId.value = null
+    stickerSaveOpen.value = false
   },
 )
 
@@ -297,6 +324,7 @@ onMounted(() => {
   clockTimer = setInterval(() => {
     clock.value = Date.now()
   }, 15000)
+  void stickers.$load().catch(() => undefined)
 })
 
 onBeforeUnmount(() => {
@@ -307,7 +335,7 @@ onBeforeUnmount(() => {
 function memberCountLabel(): string {
   if (!detail.value) return ''
   if (detail.value.type === 'group') {
-    return t('group.members.count', { n: detail.value.group?.memberCount ?? detail.value.members.length })
+    return t('group.members.count', { count: detail.value.group?.memberCount ?? detail.value.members.length })
   }
   return ''
 }
@@ -347,6 +375,15 @@ void route
         <Menu v-if="detail?.type === 'group'" class="size-4 shrink-0 text-muted-foreground" />
         <ChevronRight v-else class="size-4 shrink-0 text-muted-foreground" />
       </button>
+      <button
+        type="button"
+        class="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-muted hover:text-foreground active:scale-90"
+        :aria-label="$t('chat.search.history')"
+        :title="$t('chat.search.history')"
+        @click="openSearch"
+      >
+        <Search class="size-4" />
+      </button>
     </header>
 
     <button
@@ -379,12 +416,13 @@ void route
               {{ $t('chat.no.messages') }}
             </div>
           </template>
-          <UiMessageScrollerItem
-            v-for="row in rows"
-            :key="row.msg.id"
-            :message-id="String(row.msg.id)"
-            class="anim-message-in"
-          >
+          <UiMessageScrollerItem v-if="messages.length">
+            <div class="flex h-8 items-center justify-center text-[11px] text-muted-foreground">
+              <UiSpinner v-if="chat.activeMessagesLoading" class="size-4" />
+              <span v-else-if="!chat.activeHasMore">{{ $t('chat.top.reached') }}</span>
+            </div>
+          </UiMessageScrollerItem>
+          <UiMessageScrollerItem v-for="row in rows" :key="row.msg.id" :message-id="String(row.msg.id)">
             <MessageItem
               v-if="detail"
               :msg="row.msg"
@@ -398,18 +436,16 @@ void route
               :selected="selectedIds.includes(row.msg.id)"
               :highlighted="highlightId === row.msg.id"
               :can-recall="canRecall(row.msg)"
+              :can-edit="canEdit(row.msg)"
               @reply="startReply"
               @edit="startEdit"
               @forward="openForward"
               @select="startSelect"
               @toggle="toggleSelect"
               @jump="jumpToMessage"
+              @save-sticker="openStickerSave"
+              @delete="hideMessage"
             />
-          </UiMessageScrollerItem>
-          <UiMessageScrollerItem v-if="chat.activeMessagesLoading && messages.length" message-id="loading-more">
-            <div class="flex justify-center py-2">
-              <UiSpinner class="size-4 text-muted-foreground" />
-            </div>
           </UiMessageScrollerItem>
         </UiMessageScrollerContent>
       </UiMessageScrollerViewport>
@@ -428,7 +464,7 @@ void route
     </div>
     <template v-else>
       <div v-if="!canSend" class="shrink-0 border-t bg-muted/40 px-4 py-2 text-center text-xs text-muted-foreground">
-        {{ $t('chat.not.friends') }}
+        {{ isGroupMuted ? $t('chat.group.muted') : $t('chat.not.friends') }}
       </div>
       <ChatComposer
         :key="props.conversationId"
@@ -444,20 +480,15 @@ void route
       />
     </template>
 
-    <GroupPanel v-if="detail?.type === 'group'" v-model:open="groupPanelOpen" :detail="detail" @search="openSearch" />
+    <GroupPanel v-if="detail?.type === 'group'" v-model:open="groupPanelOpen" :detail="detail" />
     <PrivateChatPanel
       v-if="detail?.type === 'private' && detail.peer"
       v-model:open="privatePanelOpen"
       :detail="detail"
-      @search="openSearch"
     />
-    <GroupAnnouncementDialog
-      v-if="detail?.type === 'group'"
-      v-model:open="announcementOpen"
-      :detail="detail"
-      :can-manage="detail?.role === 'owner' || detail?.role === 'admin' || detail?.group?.role === 'admin'"
-    />
+    <GroupAnnouncementDialog v-if="detail?.type === 'group'" v-model:open="announcementOpen" :detail="detail" />
     <ChatSearchSheet v-model:open="searchOpen" :conversation-id="props.conversationId" @jump="jumpToMessage" />
     <ForwardDialog v-model:open="forwardOpen" :message-ids="forwardIds" @forwarded="onForwarded" />
+    <StickerSaveDialog v-model:open="stickerSaveOpen" :sticker="stickerSaveTarget" />
   </div>
 </template>

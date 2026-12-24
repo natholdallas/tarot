@@ -32,6 +32,16 @@ function onKeyDown(event: KeyboardEvent) {
 
 let resizeObserver: ResizeObserver | null = null
 let resizeFrame = 0
+let scrollFrame = 0
+
+function onScroll() {
+  if (scrollFrame)
+    return
+  scrollFrame = window.requestAnimationFrame(() => {
+    scrollFrame = 0
+    syncAfterScroll()
+  })
+}
 
 onMounted(() => {
   const viewport = viewportEl.value
@@ -47,6 +57,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.cancelAnimationFrame(resizeFrame)
+  window.cancelAnimationFrame(scrollFrame)
   resizeObserver?.disconnect()
   resizeObserver = null
   setViewportElement(null)
@@ -63,10 +74,10 @@ onBeforeUnmount(() => {
     :data-scrollable="scrollableAttr"
     :data-autoscrolling="autoscrolling ? '' : undefined"
     :class="cn(
-      'size-full min-h-0 min-w-0 scroll-fade-b scrollbar-thin scrollbar-gutter-stable overflow-y-auto overscroll-contain contain-content data-autoscrolling:scrollbar-thumb-transparent data-autoscrolling:scrollbar-track-transparent',
+      'size-full min-h-0 min-w-0 scrollbar-thin scrollbar-gutter-stable overflow-y-auto overscroll-contain contain-content data-autoscrolling:scrollbar-thumb-transparent data-autoscrolling:scrollbar-track-transparent',
       props.class,
     )"
-    @scroll="syncAfterScroll()"
+    @scroll="onScroll"
     @wheel="userScrollIntent()"
     @touchmove="userScrollIntent()"
     @keydown="onKeyDown"

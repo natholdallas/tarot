@@ -17,6 +17,9 @@ export const useRealtimeStore = defineStore('realtime', () => {
       case 'message.recalled':
         chat.$applyRecalled(event.data as never)
         break
+      case 'message.hidden':
+        chat.$applyHidden(event.data as never)
+        break
       case 'message.edited':
         chat.$applyEdited(event.data as never)
         break

@@ -38,9 +38,10 @@ type StickerPackIn struct {
 } //	@name	UsrStickerPackIn
 
 type StickerIn struct {
-	PackID  uint   `json:"packId" validate:"required,gt=0"`
-	MediaID uint   `json:"mediaId" validate:"required,gt=0"`
-	Name    string `json:"name"`
+	PackID    uint   `json:"packId" validate:"required,gt=0"`
+	MediaID   uint   `json:"mediaId,omitempty"`
+	StickerID uint   `json:"stickerId,omitempty"`
+	Name      string `json:"name"`
 } //	@name	UsrStickerIn
 
 func stickerDTOOf(st db.Sticker) StickerDTO {
@@ -270,7 +271,7 @@ func DeleteStickerPack(c fiber.Ctx) error {
 // CreateSticker godoc
 //
 //	@Summary		Add a sticker
-//	@Description	Add one of the signed-in user's uploaded image media to one of their active sticker packs. Limited to 100 active stickers per pack.
+//	@Description	Add one of the signed-in user's uploaded image media or an existing sticker to one of their active sticker packs. Limited to 100 active stickers per pack.
 //	@Tags			usrSticker
 //	@ID				usrCreateSticker
 //	@Accept			json
@@ -294,6 +295,9 @@ func CreateSticker(c fiber.Ctx) error {
 	if err != nil {
 		return &fext.Fail{Code: internal.InvalidData, Message: err.Error()}
 	}
+	if (d.MediaID == 0) == (d.StickerID == 0) {
+		return &fext.Fail{Code: internal.InvalidData, Message: "provide either mediaId or stickerId"}
+	}
 	name, err := validateStickerName(d.Name)
 	if err != nil {
 		return err
@@ -306,11 +310,21 @@ func CreateSticker(c fiber.Ctx) error {
 		if orms.Count[db.Sticker](tx.Where("pack_id = ? AND archived_at IS NULL", d.PackID)) >= maxStickersPerPack {
 			return &fext.Fail{Code: internal.InvalidData, Status: fiber.StatusConflict, Message: "too many stickers"}
 		}
-		media, merr := orms.First[db.Media](tx, "id = ? AND user_id = ? AND kind = ?", d.MediaID, viewer, internal.MediaKindImage)
-		if merr != nil || media.URL == "" {
-			return &fext.Fail{Code: internal.InvalidData, Status: fiber.StatusBadRequest, Message: "invalid sticker media"}
+		var url string
+		if d.StickerID != 0 {
+			src, serr := orms.First[db.Sticker](tx, "id = ?", d.StickerID)
+			if serr != nil || src.URL == "" {
+				return &fext.Fail{Code: internal.InvalidData, Status: fiber.StatusBadRequest, Message: "invalid sticker"}
+			}
+			url = src.URL
+		} else {
+			media, merr := orms.First[db.Media](tx, "id = ? AND user_id = ? AND kind = ?", d.MediaID, viewer, internal.MediaKindImage)
+			if merr != nil || media.URL == "" {
+				return &fext.Fail{Code: internal.InvalidData, Status: fiber.StatusBadRequest, Message: "invalid sticker media"}
+			}
+			url = media.URL
 		}
-		sticker = db.Sticker{PackID: d.PackID, Name: name, URL: media.URL}
+		sticker = db.Sticker{PackID: d.PackID, Name: name, URL: url}
 		if err := orms.Create(tx, &sticker); err != nil {
 			return &fext.Fail{Code: internal.CreateFailed, System: err}
 		}

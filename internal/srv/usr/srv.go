@@ -82,15 +82,18 @@ func Setup(api fiber.Router) {
 		Put("/conversation/:id/preference", UpdateConversationPreference).
 		Put("/conversation/:id/read", ReadMessage).
 		Delete("/conversation/:id/message/:messageId", RecallMessage).
+		Delete("/conversation/:id/message/:messageId/hide", HideMessage).
 		Post("/forward", ForwardMessages)
 	api.Group("/chat/group", guard...).
 		Post("", CreateGroup).
 		Post("/join", JoinGroup).
 		Put("/:id", UpdateGroup).
 		Put("/:id/announcement", UpdateGroupAnnouncement).
+		Put("/:id/settings", UpdateGroupSettings).
 		Post("/:id/member", AddGroupMembers).
 		Delete("/:id/member/:userId", RemoveGroupMember).
 		Put("/:id/member/:userId/role", SetGroupMemberRole).
+		Put("/:id/member/:userId/tag", SetGroupMemberTag).
 		Put("/:id/owner", TransferGroupOwner).
 		Post("/:id/leave", LeaveGroup).
 		Post("/:id/code", RotateGroupCode).

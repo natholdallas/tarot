@@ -13,8 +13,9 @@ export const useStickerStore = defineStore('sticker', () => {
   }
 
   async function $createPack(name: string) {
-    await api.sticker.createStickerPack({ name })
+    const pack = await api.sticker.createStickerPack({ name })
     await $load(true)
+    return pack
   }
 
   async function $renamePack(id: number, name: string) {
@@ -34,9 +35,21 @@ export const useStickerStore = defineStore('sticker', () => {
     return sticker
   }
 
+  async function $addFromSticker(packId: number, stickerId: number, name: string): Promise<Sticker> {
+    const sticker = await api.sticker.create({ packId, stickerId, name })
+    await $load(true)
+    return sticker
+  }
+
   async function $deleteSticker(id: number) {
     await api.sticker.remove(id)
     await $load(true)
+  }
+
+  function $hasSticker(sticker: Sticker): boolean {
+    return packs.value.some((pack) =>
+      (pack.stickers ?? []).some((item) => item.id === sticker.id || item.url === sticker.url),
+    )
   }
 
   function $reset() {
@@ -44,5 +57,17 @@ export const useStickerStore = defineStore('sticker', () => {
     loaded.value = false
   }
 
-  return { packs, loaded, $load, $createPack, $renamePack, $deletePack, $addSticker, $deleteSticker, $reset }
+  return {
+    packs,
+    loaded,
+    $load,
+    $createPack,
+    $renamePack,
+    $deletePack,
+    $addSticker,
+    $addFromSticker,
+    $deleteSticker,
+    $hasSticker,
+    $reset,
+  }
 })

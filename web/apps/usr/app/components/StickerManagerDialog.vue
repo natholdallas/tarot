@@ -19,6 +19,7 @@ const uploading = ref(false)
 const uploadPackId = ref<number | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const pending = ref<{ title: string; description: string; run: () => Promise<void> } | null>(null)
+const pendingOpen = ref(false)
 
 function runeLength(value: string): number {
   return [...value].length
@@ -35,6 +36,7 @@ watch(open, (value) => {
   editName.value = ''
   editingPackId.value = null
   pending.value = null
+  pendingOpen.value = false
   void stickers.$load(true).catch(() => toast.error(t('chat.sticker.failed')))
 })
 
@@ -92,12 +94,14 @@ async function saveRename(id: number) {
 
 function ask(title: string, description: string, run: () => Promise<void>) {
   pending.value = { title, description, run }
+  pendingOpen.value = true
 }
 
 async function runPending() {
   const action = pending.value
   if (!action) return
   pending.value = null
+  pendingOpen.value = false
   try {
     await action.run()
   } catch {
@@ -192,7 +196,9 @@ async function onPickSticker(event: Event) {
                 @click="activePackId = pack.id"
               >
                 {{ pack.name }}
-                <span class="text-xs font-normal text-muted-foreground">· {{ pack.stickers?.length ?? 0 }}</span>
+                <span class="text-xs font-normal text-muted-foreground">
+                  #{{ pack.id }} · {{ pack.stickers?.length ?? 0 }}
+                </span>
               </button>
               <template v-if="editingPackId === pack.id">
                 <UiInput v-model="editName" maxlength="30" class="h-8 w-36" @keyup.enter="saveRename(pack.id)" />
@@ -261,10 +267,10 @@ async function onPickSticker(event: Event) {
   </UiDialog>
 
   <UiAlertDialog
-    :open="!!pending"
+    :open="pendingOpen"
     @update:open="
       (value: boolean) => {
-        if (!value) pending = null
+        if (!value) pendingOpen = false
       }
     "
   >

@@ -1,6 +1,19 @@
 <script setup lang="ts">
-import { Check, Copy, Crown, LogOut, Pencil, RefreshCw, Share2, Shield, Trash2, UserMinus, UserPlus } from '@lucide/vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import {
+  Check,
+  Copy,
+  Crown,
+  LogOut,
+  Pencil,
+  RefreshCw,
+  Share2,
+  Shield,
+  Tag,
+  Trash2,
+  UserMinus,
+  UserPlus,
+} from '@lucide/vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { api } from '@sdk/client/usr'
 import type { ConversationDetail, GroupRoleIn, Media } from '@sdk/client/usr'
@@ -8,53 +21,54 @@ import { IMAGE_ACCEPT, prepareImageFile } from '~/lib/image'
 
 const props = defineProps<{ detail: ConversationDetail }>()
 const open = defineModel<boolean>('open', { default: false })
-const emit = defineEmits<{ search: [] }>()
 
 const { t } = useI18n()
 const app = useAppStore()
 const chat = useChatStore()
-const contact = useContactStore()
 const selfId = computed(() => useAuthStore().id)
 
 const role = computed(() => props.detail.role || props.detail.group?.role || 'member')
 const members = computed(() => props.detail.members ?? [])
-const memberIds = computed(() => new Set(members.value.map((m) => m.user.id)))
+const memberIds = computed(() => members.value.map((m) => m.user.id))
+const groupInfo = computed(() => props.detail.group)
 const isOwner = computed(() => role.value === 'owner')
 const canManage = computed(() => role.value === 'owner' || role.value === 'admin')
 
 const name = ref(props.detail.title)
 const avatar = ref(props.detail.avatar)
+const nameEditing = ref(false)
+const nameSaving = ref(false)
+const nameInput = ref<HTMLInputElement | null>(null)
 const inviteCode = computed(() => props.detail.group?.inviteCode ?? '')
 const inviteLink = computed(() => app.inviteLink(inviteCode.value))
 const announcement = computed(() => props.detail.group?.announcement ?? '')
 
-const selectedUserIds = ref<number[]>([])
-const addable = computed(() => contact.friends.filter((f) => !memberIds.value.has(f.id)))
-const saving = ref(false)
+const addOpen = ref(false)
+const settingsSaving = ref(false)
 const avatarUploading = ref(false)
 const avatarInput = ref<HTMLInputElement | null>(null)
 const cropOpen = ref(false)
 const cropSrc = ref('')
 const cropSize = ref({ width: 0, height: 0 })
-const announcementOpen = ref(false)
+const announcementEditing = ref(false)
+const announcementDraft = ref('')
+const announcementSaving = ref(false)
 const canShare = ref(false)
 const pending = ref<{ title: string; description: string; run: () => Promise<void> } | null>(null)
+const pendingOpen = ref(false)
+const tagOpen = ref(false)
+const tagTarget = ref<{ userId: number; tag: string } | null>(null)
+const tagName = ref('')
+const tagSaving = ref(false)
 
 watch(
   () => props.detail,
   (detail) => {
-    name.value = detail.title
+    if (!nameEditing.value) name.value = detail.title
     avatar.value = detail.avatar
   },
   { deep: true },
 )
-
-watch(open, (value) => {
-  if (value) {
-    void contact.$loadFriends(true).catch(() => undefined)
-    selectedUserIds.value = []
-  }
-})
 
 onMounted(() => {
   canShare.value = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
@@ -65,25 +79,101 @@ async function refresh() {
   await chat.$loadConversations(true).catch(() => undefined)
 }
 
-async function saveInfo() {
-  if (saving.value) return
+async function beginEditName() {
+  if (!isOwner.value) return
+  name.value = props.detail.title
+  nameEditing.value = true
+  await nextTick()
+  nameInput.value?.focus()
+  nameInput.value?.select()
+}
+
+function cancelEditName() {
+  nameEditing.value = false
+  name.value = props.detail.title
+}
+
+function onNameBlur() {
+  if (!nameEditing.value || nameSaving.value) return
+  cancelEditName()
+}
+
+async function saveName() {
+  if (nameSaving.value) return
   const trimmed = name.value.trim()
   if (trimmed.length < 1 || trimmed.length > 60) {
     toast.error(t('group.name.invalid'))
     return
   }
-  saving.value = true
+  if (trimmed === props.detail.title) {
+    cancelEditName()
+    return
+  }
+  nameSaving.value = true
   try {
-    await api.group.update(props.detail.id, {
-      name: trimmed,
-      avatar: avatar.value,
-    })
+    await api.group.update(props.detail.id, { name: trimmed, avatar: props.detail.avatar || avatar.value })
+    nameEditing.value = false
     toast.success(t('group.updated'))
     await refresh()
   } catch {
     toast.error(t('group.update.failed'))
   } finally {
-    saving.value = false
+    nameSaving.value = false
+  }
+}
+
+type GroupSettings = {
+  muteAll: boolean
+  recallAdmin: boolean
+  editAdmin: boolean
+}
+
+function currentSettings(): GroupSettings {
+  const info = props.detail.group
+  return {
+    muteAll: !!info?.muteAll,
+    recallAdmin: !!info?.recallAdmin,
+    editAdmin: !!info?.editAdmin,
+  }
+}
+
+async function saveSettings(patch: Partial<GroupSettings>) {
+  if (settingsSaving.value) return
+  settingsSaving.value = true
+  try {
+    await api.group.updateGroupSettings(props.detail.id, { ...currentSettings(), ...patch })
+    toast.success(t('group.settings.updated'))
+    await refresh()
+  } catch {
+    toast.error(t('group.settings.failed'))
+  } finally {
+    settingsSaving.value = false
+  }
+}
+
+function startAnnouncementEdit() {
+  announcementDraft.value = announcement.value
+  announcementEditing.value = true
+}
+
+function cancelAnnouncementEdit() {
+  announcementEditing.value = false
+  announcementDraft.value = ''
+}
+
+async function saveAnnouncement() {
+  if (announcementSaving.value) return
+  announcementSaving.value = true
+  try {
+    await api.group.updateGroupAnnouncement(props.detail.id, { announcement: announcementDraft.value.trim() })
+    toast.success(t('group.announcement.saved'))
+    announcementEditing.value = false
+    announcementDraft.value = ''
+    await refresh()
+  } catch {
+    toast.error(t('group.announcement.failed'))
+  } finally {
+    announcementSaving.value = false
   }
 }
 
@@ -125,43 +215,57 @@ async function uploadGroupAvatar(file: File) {
   try {
     const media: Media = await api.media.upload({ file, kind: 'image' })
     avatar.value = media.url
+    await api.group.update(props.detail.id, { name: props.detail.title, avatar: media.url })
+    toast.success(t('group.updated'))
+    await refresh()
   } catch {
-    toast.error(t('chat.upload.failed'))
+    toast.error(t('group.update.failed'))
   } finally {
     avatarUploading.value = false
   }
 }
 
-function toggleUser(id: number) {
-  selectedUserIds.value = selectedUserIds.value.includes(id)
-    ? selectedUserIds.value.filter((v) => v !== id)
-    : [...selectedUserIds.value, id]
-}
-
-async function addMembers() {
-  if (!selectedUserIds.value.length) return
-  try {
-    await api.group.addGroupMembers(props.detail.id, { userIds: selectedUserIds.value })
-    selectedUserIds.value = []
-    toast.success(t('group.members.added'))
-    await refresh()
-  } catch {
-    toast.error(t('group.members.add.failed'))
-  }
-}
-
 function ask(title: string, description: string, run: () => Promise<void>) {
   pending.value = { title, description, run }
+  pendingOpen.value = true
 }
 
 async function runPending() {
   const action = pending.value
   if (!action) return
   pending.value = null
+  pendingOpen.value = false
   try {
     await action.run()
   } catch {
     toast.error(t('group.action.failed'))
+  }
+}
+
+function openTag(userId: number, current: string) {
+  tagTarget.value = { userId, tag: current }
+  tagName.value = current
+  tagOpen.value = true
+}
+
+async function saveTag() {
+  const target = tagTarget.value
+  if (!target || tagSaving.value) return
+  const tag = tagName.value.trim()
+  if ([...tag].length > 20) {
+    toast.error(t('group.tag.invalid'))
+    return
+  }
+  tagSaving.value = true
+  try {
+    await api.group.setGroupMemberTag(props.detail.id, target.userId, { tag })
+    tagOpen.value = false
+    toast.success(t('group.tag.updated'))
+    await refresh()
+  } catch {
+    toast.error(t('group.action.failed'))
+  } finally {
+    tagSaving.value = false
   }
 }
 
@@ -276,8 +380,32 @@ function canRemove(userId: number, targetRole: string): boolean {
               <UiAvatarFallback class="font-heading">{{ (name || detail.title || '?').slice(0, 1) }}</UiAvatarFallback>
             </UiAvatar>
             <div class="min-w-0 flex-1">
-              <p class="text-xs text-muted-foreground">{{ $t('group.members.count', { n: members.length }) }}</p>
-              <p class="truncate text-sm font-medium">{{ detail.title }}</p>
+              <div class="flex min-w-0 items-center gap-1">
+                <template v-if="isOwner">
+                  <input
+                    v-if="nameEditing"
+                    ref="nameInput"
+                    v-model="name"
+                    class="min-w-0 flex-1 border-b border-primary bg-transparent py-0.5 text-base font-medium outline-none disabled:opacity-60"
+                    maxlength="60"
+                    :disabled="nameSaving"
+                    @keydown.enter.prevent="saveName"
+                    @keydown.esc.prevent="cancelEditName"
+                    @blur="onNameBlur"
+                  />
+                  <button
+                    v-else
+                    type="button"
+                    class="min-w-0 truncate text-left text-base font-medium transition-colors hover:text-primary"
+                    @click="beginEditName"
+                  >
+                    {{ detail.title }}
+                  </button>
+                </template>
+                <span v-else class="min-w-0 truncate text-base font-medium">{{ detail.title }}</span>
+                <Pencil v-if="isOwner && !nameEditing" class="size-3.5 shrink-0 text-muted-foreground" />
+              </div>
+              <p class="text-xs text-muted-foreground">{{ $t('group.members.count', { count: members.length }) }}</p>
             </div>
             <input
               v-if="isOwner"
@@ -297,106 +425,51 @@ function canRemove(userId: number, targetRole: string): boolean {
               {{ avatarUploading ? $t('upload') : $t('group.avatar') }}
             </UiButton>
           </div>
-
-          <template v-if="isOwner">
-            <UiInput v-model="name" :placeholder="$t('group.name')" maxlength="60" />
-            <UiButton size="sm" :disabled="saving" @click="saveInfo">{{ $t('update') }}</UiButton>
-          </template>
         </section>
 
         <section class="space-y-2">
           <div class="flex items-center justify-between gap-2">
             <h3 class="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              {{ $t('group.announcement') }}
+              {{ $t('group.members') }}
             </h3>
-            <UiButton v-if="canManage" variant="ghost" size="xs" @click="announcementOpen = true">
-              <Pencil class="size-3.5" />{{ $t('group.announcement.edit') }}
+            <UiButton v-if="canManage" variant="outline" size="xs" @click="addOpen = true">
+              <UserPlus class="size-3.5" />{{ $t('group.members.add') }}
             </UiButton>
           </div>
-          <p v-if="announcement" class="whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-3 text-sm">
-            {{ announcement }}
-          </p>
-          <p v-else class="text-xs text-muted-foreground">{{ $t('group.announcement.none') }}</p>
-        </section>
-
-        <section class="space-y-2">
-          <h3 class="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            {{ $t('group.invite.code') }}
-          </h3>
-          <div class="flex items-center gap-2">
-            <code class="min-w-0 flex-1 truncate rounded-lg border bg-muted/40 px-3 py-2 font-mono text-sm">{{
-              inviteLink || inviteCode || '—'
-            }}</code>
-            <UiButton variant="outline" size="icon" class="size-10" :aria-label="$t('copy')" @click="copyInvite">
-              <Copy class="size-4" />
-            </UiButton>
-            <UiButton
-              v-if="canShare && inviteCode"
-              variant="outline"
-              size="icon"
-              class="size-10"
-              :aria-label="$t('group.invite.copy.link')"
-              @click="shareInvite"
-            >
-              <Share2 class="size-4" />
-            </UiButton>
-            <UiButton
-              v-if="isOwner"
-              variant="outline"
-              size="icon"
-              class="size-10"
-              :aria-label="$t('group.code.rotate')"
-              @click="rotateCode"
-            >
-              <RefreshCw class="size-4" />
-            </UiButton>
-          </div>
-        </section>
-
-        <ChatPreferences :detail="detail" @search="emit('search')" />
-
-        <section v-if="canManage" class="space-y-2">
-          <h3 class="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            {{ $t('group.members.add') }}
-          </h3>
-          <p v-if="!addable.length" class="text-xs text-muted-foreground">{{ $t('group.members.no.friends') }}</p>
-          <template v-else>
-            <div class="max-h-40 space-y-1 overflow-y-auto rounded-lg border p-1.5">
-              <label
-                v-for="friend in addable"
-                :key="friend.id"
-                class="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 hover:bg-muted/60"
-              >
-                <UiCheckbox
-                  :model-value="selectedUserIds.includes(friend.id)"
-                  @update:model-value="toggleUser(friend.id)"
-                />
-                <span class="truncate text-sm">{{ friend.username }}</span>
-              </label>
-            </div>
-            <UiButton size="sm" :disabled="!selectedUserIds.length" @click="addMembers">
-              <UserPlus class="size-4" />{{ $t('group.members.add') }}
-            </UiButton>
-          </template>
-        </section>
-
-        <section class="space-y-2">
-          <h3 class="text-xs font-medium uppercase tracking-wider text-muted-foreground">{{ $t('group.members') }}</h3>
           <ul class="divide-y rounded-lg border">
             <li v-for="member in members" :key="member.user.id" class="flex items-center gap-2 px-3 py-2.5">
               <UiAvatar class="size-9 shrink-0 border">
                 <UiAvatarImage v-if="member.user.avatar" :src="app.mediaUrl(member.user.avatar)" alt="" />
                 <UiAvatarFallback>{{ (member.user.username || '?').slice(0, 1).toUpperCase() }}</UiAvatarFallback>
               </UiAvatar>
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-sm font-medium">{{ member.user.username }}</p>
-                <p class="flex items-center gap-1 text-[11px] text-muted-foreground">
-                  <Crown v-if="member.role === 'owner'" class="size-3 text-primary" />
-                  <Shield v-else-if="member.role === 'admin'" class="size-3 text-primary" />
+              <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                <span class="min-w-0 truncate text-sm font-medium">{{ member.user.username }}</span>
+                <span
+                  v-if="member.role === 'owner' || member.role === 'admin'"
+                  class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-medium text-primary"
+                >
+                  <Crown v-if="member.role === 'owner'" class="size-3" />
+                  <Shield v-else class="size-3" />
                   {{ memberRoleLabel(member.role) }}
-                </p>
+                </span>
+                <span
+                  v-else-if="member.tag"
+                  class="shrink-0 rounded-full bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground"
+                >
+                  {{ member.tag }}
+                </span>
               </div>
               <div class="flex shrink-0 items-center gap-1">
+                <UiButton
+                  v-if="canManage && member.role === 'member'"
+                  variant="ghost"
+                  size="icon-sm"
+                  :aria-label="$t('group.tag.set')"
+                  :title="$t('group.tag.set')"
+                  @click="openTag(member.user.id, member.tag ?? '')"
+                >
+                  <Tag class="size-4" />
+                </UiButton>
                 <UiButton
                   v-if="isOwner && member.user.id !== selfId && member.role !== 'owner'"
                   variant="ghost"
@@ -433,21 +506,127 @@ function canRemove(userId: number, targetRole: string): boolean {
             </li>
           </ul>
         </section>
+
+        <section v-if="isOwner" class="space-y-3 rounded-lg border p-3">
+          <h3 class="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            {{ $t('group.settings') }}
+          </h3>
+          <div class="flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-sm">{{ $t('group.settings.mute.all') }}</p>
+              <p class="text-xs text-muted-foreground">{{ $t('group.settings.mute.all.desc') }}</p>
+            </div>
+            <UiSwitch
+              :model-value="!!groupInfo?.muteAll"
+              :disabled="settingsSaving"
+              @update:model-value="(value) => saveSettings({ muteAll: value === true })"
+            />
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <p class="text-sm">{{ $t('group.settings.recall.admin') }}</p>
+            <UiSwitch
+              :model-value="!!groupInfo?.recallAdmin"
+              :disabled="settingsSaving"
+              @update:model-value="(value) => saveSettings({ recallAdmin: value === true })"
+            />
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <p class="text-sm">{{ $t('group.settings.edit.admin') }}</p>
+            <UiSwitch
+              :model-value="!!groupInfo?.editAdmin"
+              :disabled="settingsSaving"
+              @update:model-value="(value) => saveSettings({ editAdmin: value === true })"
+            />
+          </div>
+        </section>
+
+        <section class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+              {{ $t('group.announcement') }}
+            </h3>
+            <UiButton v-if="canManage && !announcementEditing" variant="ghost" size="xs" @click="startAnnouncementEdit">
+              <Pencil class="size-3.5" />{{ $t('group.announcement.edit') }}
+            </UiButton>
+          </div>
+          <template v-if="canManage && announcementEditing">
+            <UiTextarea v-model="announcementDraft" maxlength="1000" rows="5" />
+            <div class="flex justify-end gap-2">
+              <UiButton variant="outline" size="sm" :disabled="announcementSaving" @click="cancelAnnouncementEdit">
+                {{ $t('cancel') }}
+              </UiButton>
+              <UiButton size="sm" :disabled="announcementSaving" @click="saveAnnouncement">
+                {{ $t('confirm') }}
+              </UiButton>
+            </div>
+          </template>
+          <template v-else>
+            <p v-if="announcement" class="whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-3 text-sm">
+              {{ announcement }}
+            </p>
+            <p v-else class="text-xs text-muted-foreground">{{ $t('group.announcement.none') }}</p>
+          </template>
+        </section>
+
+        <section class="space-y-2">
+          <h3 class="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            {{ $t('group.invite.code') }}
+          </h3>
+          <div class="flex items-center gap-2">
+            <code class="min-w-0 flex-1 truncate rounded-lg border bg-muted/40 px-3 py-2 font-mono text-sm">{{
+              inviteLink || inviteCode || '—'
+            }}</code>
+            <UiButton variant="outline" size="icon" class="size-10" :aria-label="$t('copy')" @click="copyInvite">
+              <Copy class="size-4" />
+            </UiButton>
+            <UiButton
+              v-if="canShare && inviteCode"
+              variant="outline"
+              size="icon"
+              class="size-10"
+              :aria-label="$t('group.invite.copy.link')"
+              @click="shareInvite"
+            >
+              <Share2 class="size-4" />
+            </UiButton>
+            <UiButton
+              v-if="isOwner"
+              variant="outline"
+              size="icon"
+              class="size-10"
+              :aria-label="$t('group.code.rotate')"
+              @click="rotateCode"
+            >
+              <RefreshCw class="size-4" />
+            </UiButton>
+          </div>
+        </section>
+
+        <ChatPreferences :detail="detail" />
       </div>
 
       <div class="flex shrink-0 flex-wrap items-center gap-2 border-t px-4 py-3">
-        <UiButton v-if="!isOwner" variant="outline" size="sm" @click="leave">
+        <UiButton v-if="!isOwner" variant="outline" size="sm" class="whitespace-nowrap" @click="leave">
           <LogOut class="size-4" />{{ $t('group.leave') }}
         </UiButton>
-        <UiButton v-else variant="outline" size="sm" disabled :title="$t('group.leave.owner.hint')">
+        <UiButton
+          v-else
+          variant="outline"
+          size="sm"
+          class="whitespace-nowrap"
+          disabled
+          :title="$t('group.leave.owner.hint')"
+        >
           <LogOut class="size-4" />{{ $t('group.leave.owner.hint') }}
         </UiButton>
-        <UiButton v-if="isOwner" variant="destructive" size="sm" class="ml-auto" @click="dissolve">
+        <UiButton v-if="isOwner" variant="destructive" size="sm" class="whitespace-nowrap sm:ml-auto" @click="dissolve">
           <Trash2 class="size-4" />{{ $t('group.dissolve') }}
         </UiButton>
       </div>
     </UiSheetContent>
   </UiSheet>
+
+  <AddGroupMembersDialog v-model:open="addOpen" :conversation-id="detail.id" :member-ids="memberIds" @added="refresh" />
 
   <ImageCropDialog
     v-model:open="cropOpen"
@@ -457,13 +636,25 @@ function canRemove(userId: number, targetRole: string): boolean {
     @cropped="uploadGroupAvatar"
   />
 
-  <GroupAnnouncementDialog v-model:open="announcementOpen" :detail="detail" :can-manage="canManage" />
+  <UiDialog v-model:open="tagOpen">
+    <UiDialogContent class="sm:max-w-sm">
+      <UiDialogHeader>
+        <UiDialogTitle class="font-heading text-xl">{{ $t('group.tag.title') }}</UiDialogTitle>
+        <UiDialogDescription>{{ $t('group.tag.desc') }}</UiDialogDescription>
+      </UiDialogHeader>
+      <UiInput v-model="tagName" maxlength="20" :placeholder="$t('group.tag.title')" @keyup.enter="saveTag" />
+      <UiDialogFooter>
+        <UiButton variant="outline" @click="tagOpen = false">{{ $t('cancel') }}</UiButton>
+        <UiButton :disabled="tagSaving" @click="saveTag">{{ $t('confirm') }}</UiButton>
+      </UiDialogFooter>
+    </UiDialogContent>
+  </UiDialog>
 
   <UiAlertDialog
-    :open="!!pending"
+    :open="pendingOpen"
     @update:open="
       (value: boolean) => {
-        if (!value) pending = null
+        if (!value) pendingOpen = false
       }
     "
   >

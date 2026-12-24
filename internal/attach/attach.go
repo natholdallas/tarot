@@ -13,8 +13,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"net/http"
+	"os"
 	"strconv"
 	"time"
+
+	"golang.org/x/image/webp"
 )
 
 // TTL is the lifetime of a signed attachment URL.
@@ -62,4 +71,35 @@ func ParseExp(raw string) (int64, bool) {
 		return 0, false
 	}
 	return v, true
+}
+
+// ImageDimensions decodes only the image header to read its pixel dimensions.
+// WebP needs x/image because the stdlib cannot decode it.
+func ImageDimensions(path string) (int, int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer f.Close()
+	var head [512]byte
+	n, readErr := io.ReadFull(f, head[:])
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		return 0, 0, readErr
+	}
+	if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+		return 0, 0, seekErr
+	}
+	var cfg image.Config
+	if http.DetectContentType(head[:n]) == "image/webp" {
+		cfg, err = webp.DecodeConfig(f)
+	} else {
+		cfg, _, err = image.DecodeConfig(f)
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, fmt.Errorf("invalid image dimensions")
+	}
+	return cfg.Width, cfg.Height, nil
 }

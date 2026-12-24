@@ -27,6 +27,7 @@ const (
 	GroupOwnerRequired         = "err.group.owner.required"
 	ConversationMemberRequired = "err.chat.member.required"
 	RecallExpired              = "err.chat.recall.expired"
+	GroupMuted                 = "err.group.muted"
 	AttachmentInvalid          = "err.attachment.invalid"
 )
 

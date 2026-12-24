@@ -12,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"tarot/internal/attach"
 	"tarot/internal/conf"
 )
 
@@ -33,6 +34,7 @@ var Models = []any{
 	&ConversationMember{},
 	&Message{},
 	&MessageEntity{},
+	&MessageDeletion{},
 	&Attachment{},
 	&StickerPack{},
 	&Sticker{},
@@ -122,7 +124,34 @@ func Mock() error {
 }
 
 func Migrate() error {
-	return orms.AutoMigrate(Tx, Models...)
+	if err := orms.AutoMigrate(Tx, Models...); err != nil {
+		return err
+	}
+	return BackfillAttachmentDimensions()
+}
+
+// BackfillAttachmentDimensions fills image width/height for rows stored before
+// those columns existed. Missing or unreadable files stay at zero so the client
+// can fall back to its own placeholder.
+func BackfillAttachmentDimensions() error {
+	var atts []Attachment
+	if err := Tx.Select("id", "path").
+		Where("kind = ? AND (width = 0 OR height = 0)", "image").
+		Find(&atts).Error; err != nil {
+		return err
+	}
+	for i := range atts {
+		w, h, err := attach.ImageDimensions(conf.App.RPrivate + "/" + atts[i].Path)
+		if err != nil {
+			log.Warn("read attachment dimensions: ", err)
+			continue
+		}
+		if err := Tx.Model(&Attachment{}).Where("id = ?", atts[i].ID).
+			Updates(map[string]any{"width": w, "height": h}).Error; err != nil {
+			log.Warn("update attachment dimensions: ", err)
+		}
+	}
+	return nil
 }
 
 func Reset() error {

@@ -19,6 +19,7 @@ const (
 	maxGroupMembers  = 500
 	maxGroupInvitees = maxGroupMembers - 1
 	maxGroupAnnounce = 1000
+	maxGroupTag      = 20
 )
 
 type GroupCreateIn struct {
@@ -31,6 +32,12 @@ type GroupUpdateIn struct {
 	Avatar string `json:"avatar"`
 } //	@name	UsrGroupUpdateIn
 
+type GroupSettingsIn struct {
+	MuteAll     bool `json:"muteAll"`
+	RecallAdmin bool `json:"recallAdmin"`
+	EditAdmin   bool `json:"editAdmin"`
+} //	@name	UsrGroupSettingsIn
+
 type GroupAnnouncementIn struct {
 	Announcement string `json:"announcement" validate:"max=1000"`
 } //	@name	UsrGroupAnnouncementIn
@@ -42,6 +49,10 @@ type GroupMembersIn struct {
 type GroupRoleIn struct {
 	Role string `json:"role" validate:"required,oneof=admin member"`
 } //	@name	UsrGroupRoleIn
+
+type GroupTagIn struct {
+	Tag string `json:"tag"`
+} //	@name	UsrGroupTagIn
 
 type GroupOwnerIn struct {
 	UserID uint `json:"userId" validate:"required,gt=0"`
@@ -314,6 +325,62 @@ func UpdateGroupAnnouncement(c fiber.Ctx) error {
 	return nil
 }
 
+// UpdateGroupSettings godoc
+//
+//	@Summary		Update group management settings
+//	@Description	Owner only. Toggle muting all plain members, restrict message recall to the owner and admins, or restrict message editing to the owner and admins. Members receive conversation.changed.
+//	@Tags			usrGroup
+//	@ID				usrUpdateGroupSettings
+//	@Accept			json
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id		path	int				true	"Group conversation ID"
+//	@Param			body	body	GroupSettingsIn	true	"Group settings"
+//	@Success		200
+//	@Failure		400	{object}	Fail
+//	@Failure		401	{object}	Fail
+//	@Failure		403	{object}	Fail
+//	@Failure		404	{object}	Fail
+//	@Failure		500	{object}	Fail
+//	@Router			/usr/api/v1/chat/group/{id}/settings [put]
+func UpdateGroupSettings(c fiber.Ctx) error {
+	viewer, err := internal.ClaimsID(&jwt, c)
+	if err != nil {
+		return err
+	}
+	id, err := internal.ParseID(c)
+	if err != nil {
+		return err
+	}
+	d, err := fext.BodyVarser[GroupSettingsIn](c)
+	if err != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: err.Error()}
+	}
+	var memberIDs []uint
+	if err := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
+		if _, _, oerr := requireGroupOwner(tx, id, viewer); oerr != nil {
+			return oerr
+		}
+		if err := orms.UpdatesByID[db.Conversation](tx, id, map[string]any{
+			"mute_all":     d.MuteAll,
+			"recall_admin": d.RecallAdmin,
+			"edit_admin":   d.EditAdmin,
+		}); err != nil {
+			return &fext.Fail{Code: internal.UpdateFailed, System: err}
+		}
+		ids, merr := conversationMemberIDs(tx, id)
+		if merr != nil {
+			return &fext.Fail{Code: internal.OperationFailed, System: merr}
+		}
+		memberIDs = ids
+		return nil
+	}); err != nil {
+		return err
+	}
+	notifyConversationChanged(id, memberIDs)
+	return nil
+}
+
 // AddGroupMembers godoc
 //
 //	@Summary		Add group members
@@ -513,7 +580,81 @@ func SetGroupMemberRole(c fiber.Ctx) error {
 		}
 		if err := tx.Model(&db.ConversationMember{}).
 			Where("conversation_id = ? AND user_id = ?", id, targetID).
-			Update("role", d.Role).Error; err != nil {
+			Updates(map[string]any{"role": d.Role, "tag": ""}).Error; err != nil {
+			return &fext.Fail{Code: internal.UpdateFailed, System: err}
+		}
+		ids, merr := conversationMemberIDs(tx, id)
+		if merr != nil {
+			return &fext.Fail{Code: internal.OperationFailed, System: merr}
+		}
+		memberIDs = ids
+		return nil
+	}); err != nil {
+		return err
+	}
+	notifyConversationChanged(id, memberIDs)
+	return nil
+}
+
+// SetGroupMemberTag godoc
+//
+//	@Summary		Set a group member's tag
+//	@Description	Owner or admin sets a short custom tag on a plain member (admins and the owner carry role tags). Trimmed to at most 20 runes; empty clears the tag.
+//	@Tags			usrGroup
+//	@ID				usrSetGroupMemberTag
+//	@Accept			json
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id		path	int			true	"Group conversation ID"
+//	@Param			userId	path	int			true	"Member user ID"
+//	@Param			body	body	GroupTagIn	true	"Tag"
+//	@Success		200
+//	@Failure		400	{object}	Fail
+//	@Failure		401	{object}	Fail
+//	@Failure		403	{object}	Fail
+//	@Failure		404	{object}	Fail
+//	@Failure		409	{object}	Fail
+//	@Failure		500	{object}	Fail
+//	@Router			/usr/api/v1/chat/group/{id}/member/{userId}/tag [put]
+func SetGroupMemberTag(c fiber.Ctx) error {
+	viewer, err := internal.ClaimsID(&jwt, c)
+	if err != nil {
+		return err
+	}
+	id, err := internal.ParseID(c)
+	if err != nil {
+		return err
+	}
+	targetID, err := internal.ParseID(c, "userId")
+	if err != nil {
+		return err
+	}
+	d, err := fext.BodyVarser[GroupTagIn](c)
+	if err != nil {
+		return &fext.Fail{Code: internal.InvalidData, Message: err.Error()}
+	}
+	tag := strings.TrimSpace(d.Tag)
+	if utf8.RuneCountInString(tag) > maxGroupTag {
+		return &fext.Fail{Code: internal.InvalidData, Message: "tag must be at most 20 characters"}
+	}
+	var memberIDs []uint
+	if err := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
+		if _, _, oerr := requireGroupOperator(tx, id, viewer); oerr != nil {
+			return oerr
+		}
+		target, terr := orms.First[db.ConversationMember](tx, "conversation_id = ? AND user_id = ?", id, targetID)
+		if terr != nil {
+			if terr == gorm.ErrRecordNotFound {
+				return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound}
+			}
+			return &fext.Fail{Code: internal.OperationFailed, System: terr}
+		}
+		if target.Role != "member" {
+			return &fext.Fail{Code: internal.InvalidData, Status: fiber.StatusConflict, Message: "only members can have custom tags"}
+		}
+		if err := tx.Model(&db.ConversationMember{}).
+			Where("conversation_id = ? AND user_id = ?", id, targetID).
+			Update("tag", tag).Error; err != nil {
 			return &fext.Fail{Code: internal.UpdateFailed, System: err}
 		}
 		ids, merr := conversationMemberIDs(tx, id)

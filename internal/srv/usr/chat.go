@@ -65,6 +65,9 @@ type ConversationGroupInfo struct {
 	MemberCount  int    `json:"memberCount"`
 	Announcement string `json:"announcement"`
 	InviteCode   string `json:"inviteCode"`
+	MuteAll      bool   `json:"muteAll"`
+	RecallAdmin  bool   `json:"recallAdmin"`
+	EditAdmin    bool   `json:"editAdmin"`
 } //	@name	UsrConversationGroupInfo
 
 type ConversationItem struct {
@@ -90,6 +93,7 @@ type ConversationsPage struct {
 type ConversationMemberItem struct {
 	User PublicUser `json:"user"`
 	Role string     `json:"role"`
+	Tag  string     `json:"tag"`
 } //	@name	UsrConversationMember
 
 type ConversationDetail struct {
@@ -120,6 +124,8 @@ type AttachmentDTO struct {
 	MIME       string `json:"mime"`
 	Size       int64  `json:"size"`
 	DurationMs int64  `json:"durationMs"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
 	URL        string `json:"url"`
 	Position   int    `json:"position"`
 } //	@name	UsrAttachment
@@ -276,6 +282,9 @@ func buildConversationItem(
 			MemberCount:  len(members),
 			Announcement: conv.Announcement,
 			InviteCode:   derefString(conv.InviteCode),
+			MuteAll:      conv.MuteAll,
+			RecallAdmin:  conv.RecallAdmin,
+			EditAdmin:    conv.EditAdmin,
 		}
 	}
 	if last != nil {
@@ -375,11 +384,16 @@ func ListConversations(c fiber.Ctx) error {
 	if usersErr != nil {
 		return &fext.Fail{Code: internal.OperationFailed, System: usersErr}
 	}
-	// Last message per conversation: one grouped MAX(id) subquery.
+	// Last message per conversation: one grouped MAX(id) subquery, excluding
+	// messages the viewer deleted from their own history.
+	lastSub := db.Tx.Table("messages AS lm").
+		Select("MAX(lm.id)").
+		Where("lm.conversation_id IN ?", convIDs).
+		Where("NOT EXISTS (SELECT 1 FROM message_deletions md WHERE md.message_id = lm.id AND md.user_id = ?)", viewer).
+		Group("lm.conversation_id")
 	var lastMsgs []db.Message
 	if err := db.Tx.Where(
-		"conversation_id IN ? AND id IN (SELECT MAX(id) FROM messages WHERE conversation_id IN ? GROUP BY conversation_id)",
-		convIDs, convIDs,
+		"conversation_id IN ? AND id IN (?)", convIDs, lastSub,
 	).Find(&lastMsgs).Error; err != nil {
 		return &fext.Fail{Code: internal.OperationFailed, System: err}
 	}
@@ -397,6 +411,7 @@ func ListConversations(c fiber.Ctx) error {
 		Select("m.conversation_id AS conversation_id, COUNT(*) AS count").
 		Joins("JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = ?", viewer).
 		Where("m.conversation_id IN ? AND m.id > cm.last_read_message_id AND m.sender_id <> ?", convIDs, viewer).
+		Where("NOT EXISTS (SELECT 1 FROM message_deletions md WHERE md.message_id = m.id AND md.user_id = ?)", viewer).
 		Group("m.conversation_id").
 		Scan(&unreadRows).Error; err != nil {
 		return &fext.Fail{Code: internal.OperationFailed, System: err}
@@ -457,6 +472,7 @@ func loadConversationDetail(tx *gorm.DB, viewer, convID uint) (ConversationDetai
 		detail.Members = append(detail.Members, ConversationMemberItem{
 			User: publicUser(users[members[i].UserID]),
 			Role: members[i].Role,
+			Tag:  members[i].Tag,
 		})
 	}
 	if conv.Type == "private" {
@@ -478,6 +494,9 @@ func loadConversationDetail(tx *gorm.DB, viewer, convID uint) (ConversationDetai
 			MemberCount:  len(members),
 			Announcement: conv.Announcement,
 			InviteCode:   derefString(conv.InviteCode),
+			MuteAll:      conv.MuteAll,
+			RecallAdmin:  conv.RecallAdmin,
+			EditAdmin:    conv.EditAdmin,
 		}
 	}
 	return detail, nil
@@ -737,6 +756,8 @@ func attachmentDTOs(atts []db.Attachment, viewer uint) []AttachmentDTO {
 			MIME:       atts[i].MIME,
 			Size:       atts[i].Size,
 			DurationMs: atts[i].DurationMs,
+			Width:      atts[i].Width,
+			Height:     atts[i].Height,
 			URL:        internal.SignedAttachmentURL(atts[i].ID, viewer),
 			Position:   atts[i].Position,
 		})
@@ -786,19 +807,21 @@ func buildMessageDTO(msg db.Message, sender *MessageSender, entities []db.Messag
 // messageLoadContext holds the per-message rows shared by every viewer DTO so
 // a broadcast signs attachment URLs per member without re-querying.
 type messageLoadContext struct {
-	users       map[uint]db.User
-	entByMsg    map[uint][]db.MessageEntity
-	attByMsg    map[uint][]db.Attachment
-	stickerByID map[uint]StickerDTO
-	replyByID   map[uint]*MessageReply
+	users        map[uint]db.User
+	entByMsg     map[uint][]db.MessageEntity
+	attByMsg     map[uint][]db.Attachment
+	stickerByID  map[uint]StickerDTO
+	replyByID    map[uint]*MessageReply
+	memberByConv map[uint]map[uint]db.ConversationMember
 }
 
 func loadMessageContext(msgs []db.Message) (messageLoadContext, error) {
 	ctx := messageLoadContext{
-		entByMsg:    map[uint][]db.MessageEntity{},
-		attByMsg:    map[uint][]db.Attachment{},
-		stickerByID: map[uint]StickerDTO{},
-		replyByID:   map[uint]*MessageReply{},
+		entByMsg:     map[uint][]db.MessageEntity{},
+		attByMsg:     map[uint][]db.Attachment{},
+		stickerByID:  map[uint]StickerDTO{},
+		replyByID:    map[uint]*MessageReply{},
+		memberByConv: map[uint]map[uint]db.ConversationMember{},
 	}
 	if len(msgs) == 0 {
 		return ctx, nil
@@ -836,6 +859,27 @@ func loadMessageContext(msgs []db.Message) (messageLoadContext, error) {
 		return ctx, &fext.Fail{Code: internal.OperationFailed, System: err}
 	}
 	ctx.users = users
+	convIDs := make([]uint, 0, len(msgs)+len(replyMsgs))
+	for i := range msgs {
+		convIDs = append(convIDs, msgs[i].ConversationID)
+	}
+	for i := range replyMsgs {
+		convIDs = append(convIDs, replyMsgs[i].ConversationID)
+	}
+	if len(convIDs) > 0 {
+		var members []db.ConversationMember
+		if err := db.Tx.Where("conversation_id IN ? AND user_id IN ?", convIDs, senderIDs).Find(&members).Error; err != nil {
+			return ctx, &fext.Fail{Code: internal.OperationFailed, System: err}
+		}
+		for i := range members {
+			byUser := ctx.memberByConv[members[i].ConversationID]
+			if byUser == nil {
+				byUser = map[uint]db.ConversationMember{}
+				ctx.memberByConv[members[i].ConversationID] = byUser
+			}
+			byUser[members[i].UserID] = members[i]
+		}
+	}
 	var entities []db.MessageEntity
 	if err := db.Tx.Where("message_id IN ?", ids).Find(&entities).Error; err != nil {
 		return ctx, &fext.Fail{Code: internal.OperationFailed, System: err}
@@ -879,6 +923,10 @@ func loadMessageContext(msgs []db.Message) (messageLoadContext, error) {
 		var sender *MessageSender
 		if u, ok := users[rm.SenderID]; ok {
 			s := senderOf(u)
+			if m, ok := ctx.memberByConv[rm.ConversationID][rm.SenderID]; ok {
+				s.Role = m.Role
+				s.Tag = m.Tag
+			}
 			sender = &s
 		} else {
 			sender = &MessageSender{ID: rm.SenderID}
@@ -914,6 +962,10 @@ func buildMessageDTOs(viewer uint, msgs []db.Message, ctx messageLoadContext) []
 		var sender *MessageSender
 		if u, ok := ctx.users[msgs[i].SenderID]; ok {
 			s := senderOf(u)
+			if m, ok := ctx.memberByConv[msgs[i].ConversationID][msgs[i].SenderID]; ok {
+				s.Role = m.Role
+				s.Tag = m.Tag
+			}
 			sender = &s
 		} else {
 			sender = &MessageSender{ID: msgs[i].SenderID}
@@ -987,7 +1039,8 @@ func SendMessage(c fiber.Ctx) error {
 		return &fext.Fail{Code: internal.InvalidData, Message: "clientId must be a UUID"}
 	}
 
-	if _, memberErr := membership(db.Tx, convID, viewer); memberErr != nil {
+	member, memberErr := membership(db.Tx, convID, viewer)
+	if memberErr != nil {
 		return memberErr
 	}
 	conv, convErr := orms.First[db.Conversation](db.Tx, convID)
@@ -996,6 +1049,9 @@ func SendMessage(c fiber.Ctx) error {
 			return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound}
 		}
 		return &fext.Fail{Code: internal.OperationFailed, System: convErr}
+	}
+	if conv.Type == "group" && conv.MuteAll && member.Role == "member" {
+		return &fext.Fail{Code: internal.GroupMuted, Status: fiber.StatusForbidden, Message: "group is muted"}
 	}
 	if conv.Type == "private" {
 		members, merr := conversationMemberIDs(db.Tx, convID)
@@ -1050,7 +1106,10 @@ func SendMessage(c fiber.Ctx) error {
 		}
 	}
 	if d.ReplyToMessageID != 0 {
-		target, rerr := orms.First[db.Message](db.Tx, "id = ? AND conversation_id = ?", d.ReplyToMessageID, convID)
+		target, rerr := orms.First[db.Message](
+			db.Tx.Where("NOT EXISTS (SELECT 1 FROM message_deletions md WHERE md.message_id = messages.id AND md.user_id = ?)", viewer),
+			"id = ? AND conversation_id = ?", d.ReplyToMessageID, convID,
+		)
 		if rerr != nil || target.RecalledAt != nil {
 			return &fext.Fail{Code: internal.InvalidData, Message: "reply target unavailable"}
 		}
@@ -1186,8 +1245,13 @@ func ListMessages(c fiber.Ctx) error {
 	} else if limit > 100 {
 		limit = 100
 	}
+	hiddenCond := "NOT EXISTS (SELECT 1 FROM message_deletions md WHERE md.message_id = messages.id AND md.user_id = ?)"
 	if q.Around > 0 {
-		target, terr := orms.First[db.Message](db.Tx, "id = ? AND conversation_id = ?", q.Around, convID)
+		var target db.Message
+		terr := db.Tx.Model(&db.Message{}).
+			Where("id = ? AND conversation_id = ?", q.Around, convID).
+			Where(hiddenCond, viewer).
+			First(&target).Error
 		if terr != nil {
 			if errors.Is(terr, gorm.ErrRecordNotFound) {
 				return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound, Message: "message not found"}
@@ -1202,6 +1266,7 @@ func ListMessages(c fiber.Ctx) error {
 		var older []db.Message
 		if err := db.Tx.Model(&db.Message{}).
 			Where("conversation_id = ? AND id <= ?", convID, q.Around).
+			Where(hiddenCond, viewer).
 			Order("id DESC").Limit(oldLimit + 1).Find(&older).Error; err != nil {
 			return &fext.Fail{Code: internal.OperationFailed, System: err}
 		}
@@ -1215,6 +1280,7 @@ func ListMessages(c fiber.Ctx) error {
 		if newLimit > 0 {
 			if err := db.Tx.Model(&db.Message{}).
 				Where("conversation_id = ? AND id > ?", convID, q.Around).
+				Where(hiddenCond, viewer).
 				Order("id ASC").Limit(newLimit + 1).Find(&newer).Error; err != nil {
 				return &fext.Fail{Code: internal.OperationFailed, System: err}
 			}
@@ -1236,6 +1302,7 @@ func ListMessages(c fiber.Ctx) error {
 		var msgs []db.Message
 		if err := db.Tx.Model(&db.Message{}).
 			Where("conversation_id = ? AND id > ?", convID, q.After).
+			Where(hiddenCond, viewer).
 			Order("id ASC").Limit(limit + 1).Find(&msgs).Error; err != nil {
 			return &fext.Fail{Code: internal.OperationFailed, System: err}
 		}
@@ -1249,7 +1316,7 @@ func ListMessages(c fiber.Ctx) error {
 		}
 		return c.JSON(MessageHistory{Content: content, HasMore: false, HasMoreNewer: hasMoreNewer})
 	}
-	query := db.Tx.Model(&db.Message{}).Where("conversation_id = ?", convID)
+	query := db.Tx.Model(&db.Message{}).Where("conversation_id = ?", convID).Where(hiddenCond, viewer)
 	if q.Before > 0 {
 		query = query.Where("id < ?", q.Before)
 	}
@@ -1321,7 +1388,7 @@ func ReadMessage(c fiber.Ctx) error {
 // RecallMessage godoc
 //
 //	@Summary		Recall a message
-//	@Description	Recall one of the viewer's own messages within two minutes of sending. Deletes entities and attachments and notifies members. Members who left cannot recall old messages.
+//	@Description	Recall one of the viewer's own messages within two minutes of sending. Group owners may always recall any message; when admin recall is enabled, group admins may recall any message too and plain members cannot recall. Deletes entities and attachments and notifies members. Members who left cannot recall old messages.
 //	@Tags			usrChat
 //	@ID				usrRecallMessage
 //	@Produce		json
@@ -1349,8 +1416,16 @@ func RecallMessage(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := membership(db.Tx, convID, viewer); err != nil {
+	member, err := membership(db.Tx, convID, viewer)
+	if err != nil {
 		return err
+	}
+	conv, convErr := orms.First[db.Conversation](db.Tx, convID)
+	if convErr != nil {
+		if errors.Is(convErr, gorm.ErrRecordNotFound) {
+			return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound}
+		}
+		return &fext.Fail{Code: internal.OperationFailed, System: convErr}
 	}
 	var attachments []db.Attachment
 	if err := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
@@ -1361,14 +1436,20 @@ func RecallMessage(c fiber.Ctx) error {
 			}
 			return &fext.Fail{Code: internal.OperationFailed, System: ferr}
 		}
-		if msg.SenderID != viewer {
-			return &fext.Fail{Status: fiber.StatusForbidden, Message: "only the sender can recall"}
-		}
 		if msg.RecalledAt != nil {
 			return &fext.Fail{Code: internal.InvalidData, Status: fiber.StatusConflict, Message: "message already recalled"}
 		}
-		if time.Since(msg.CreatedAt) > recallWindow {
-			return &fext.Fail{Code: internal.RecallExpired, Status: fiber.StatusConflict, Message: "recall window expired"}
+		if conv.Type == "group" && (member.Role == "owner" || conv.RecallAdmin) {
+			if member.Role != "owner" && member.Role != "admin" {
+				return &fext.Fail{Status: fiber.StatusForbidden, Message: "recall not allowed for your role"}
+			}
+		} else {
+			if msg.SenderID != viewer {
+				return &fext.Fail{Status: fiber.StatusForbidden, Message: "only the sender can recall"}
+			}
+			if time.Since(msg.CreatedAt) > recallWindow {
+				return &fext.Fail{Code: internal.RecallExpired, Status: fiber.StatusConflict, Message: "recall window expired"}
+			}
 		}
 		now := nowUTC()
 		if err := orms.UpdatesByID[db.Message](tx, messageID, map[string]any{
@@ -1408,10 +1489,69 @@ func RecallMessage(c fiber.Ctx) error {
 	return nil
 }
 
+// HideMessage godoc
+//
+//	@Summary		Delete a message for me
+//	@Description	Hide a message from the viewer's own conversation history without affecting other members. Publishes message.hidden to the viewer's own connections.
+//	@Tags			usrChat
+//	@ID				usrHideMessage
+//	@Produce		json
+//	@Security		ApiKeyAuth
+//	@Param			id			path	int	true	"Conversation ID"
+//	@Param			messageId	path	int	true	"Message ID"
+//	@Success		200
+//	@Failure		400	{object}	Fail
+//	@Failure		401	{object}	Fail
+//	@Failure		403	{object}	Fail
+//	@Failure		404	{object}	Fail
+//	@Failure		409	{object}	Fail
+//	@Failure		500	{object}	Fail
+//	@Router			/usr/api/v1/chat/conversation/{id}/message/{messageId}/hide [delete]
+func HideMessage(c fiber.Ctx) error {
+	viewer, err := internal.ClaimsID(&jwt, c)
+	if err != nil {
+		return err
+	}
+	convID, err := internal.ParseID(c)
+	if err != nil {
+		return err
+	}
+	messageID, err := internal.ParseID(c, "messageId")
+	if err != nil {
+		return err
+	}
+	if _, merr := membership(db.Tx, convID, viewer); merr != nil {
+		return merr
+	}
+	msg, err := orms.First[db.Message](db.Tx, "id = ? AND conversation_id = ?", messageID, convID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound}
+		}
+		return &fext.Fail{Code: internal.OperationFailed, System: err}
+	}
+	if msg.RecalledAt != nil {
+		return &fext.Fail{Code: internal.InvalidData, Status: fiber.StatusConflict, Message: "message recalled"}
+	}
+	if !orms.Exists[db.MessageDeletion](db.Tx.Where(
+		"message_id = ? AND user_id = ?", messageID, viewer,
+	)) {
+		row := db.MessageDeletion{MessageID: messageID, ConversationID: convID, UserID: viewer}
+		if err := orms.Create(db.Tx, &row); err != nil {
+			return &fext.Fail{Code: internal.CreateFailed, System: err}
+		}
+	}
+	realtime.Publish([]uint{viewer}, "message.hidden", map[string]any{
+		"conversationId": convID,
+		"messageId":      messageID,
+	})
+	return nil
+}
+
 // EditMessage godoc
 //
 //	@Summary		Edit a message
-//	@Description	Edit the text and rich entities of the viewer's own un-recalled text/image/video/album message. Voice, sticker and file messages are not editable. Members receive message.edited.
+//	@Description	Edit the text and rich entities of the viewer's own un-recalled text/image/video/album message. Voice, sticker and file messages are not editable. When group admin editing is enabled, only the owner and admins may edit their own messages; otherwise every member may. Members receive message.edited.
 //	@Tags			usrChat
 //	@ID				usrEditMessage
 //	@Accept			json
@@ -1445,7 +1585,8 @@ func EditMessage(c fiber.Ctx) error {
 	if bodyErr != nil {
 		return &fext.Fail{Code: internal.InvalidData, Message: bodyErr.Error()}
 	}
-	if _, memberErr := membership(db.Tx, convID, viewer); memberErr != nil {
+	member, memberErr := membership(db.Tx, convID, viewer)
+	if memberErr != nil {
 		return memberErr
 	}
 	msg, msgErr := orms.First[db.Message](db.Tx, "id = ? AND conversation_id = ?", messageID, convID)
@@ -1486,6 +1627,9 @@ func EditMessage(c fiber.Ctx) error {
 			return &fext.Fail{Code: internal.RecordNotFound, Status: fiber.StatusNotFound}
 		}
 		return &fext.Fail{Code: internal.OperationFailed, System: convErr}
+	}
+	if conv.Type == "group" && conv.EditAdmin && member.Role != "owner" && member.Role != "admin" {
+		return &fext.Fail{Status: fiber.StatusForbidden, Message: "edit not allowed for your role"}
 	}
 	now := nowUTC()
 	if err := orms.Transaction(db.Tx, func(tx *gorm.DB) error {
@@ -1631,7 +1775,10 @@ func ForwardMessages(c fiber.Ctx) error {
 	}
 	slices.Sort(ids)
 	var srcMsgs []db.Message
-	if err := db.Tx.Where("id IN ?", ids).Find(&srcMsgs).Error; err != nil {
+	if err := db.Tx.Model(&db.Message{}).
+		Where("id IN ?", ids).
+		Where("NOT EXISTS (SELECT 1 FROM message_deletions md WHERE md.message_id = messages.id AND md.user_id = ?)", viewer).
+		Find(&srcMsgs).Error; err != nil {
 		return &fext.Fail{Code: internal.OperationFailed, System: err}
 	}
 	if len(srcMsgs) != len(ids) {
@@ -1768,6 +1915,8 @@ func ForwardMessages(c fiber.Ctx) error {
 				MIME:       clones[i].source.MIME,
 				Size:       clones[i].source.Size,
 				DurationMs: clones[i].source.DurationMs,
+				Width:      clones[i].source.Width,
+				Height:     clones[i].source.Height,
 				Name:       clones[i].source.Name,
 				MessageID:  &mid,
 				Position:   clones[i].source.Position,
@@ -1864,7 +2013,9 @@ func SearchMessages(c fiber.Ctx) error {
 	page := clampPage(q.Page)
 	size := clampSize(q.Size)
 	scope := func() *gorm.DB {
-		qdb := db.Tx.Model(&db.Message{}).Where("messages.conversation_id = ? AND messages.recalled_at IS NULL", convID)
+		qdb := db.Tx.Model(&db.Message{}).
+			Where("messages.conversation_id = ? AND messages.recalled_at IS NULL", convID).
+			Where("NOT EXISTS (SELECT 1 FROM message_deletions md WHERE md.message_id = messages.id AND md.user_id = ?)", viewer)
 		switch category {
 		case "media":
 			qdb = qdb.Where("messages.kind IN ?", []string{"image", "video", "album"})

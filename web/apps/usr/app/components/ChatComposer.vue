@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { File, FileText, Paperclip, Pencil, Reply, Send, Sparkles, X } from '@lucide/vue'
+import { FileText, Paperclip, Pencil, Reply, Send, Sparkles, X } from '@lucide/vue'
 import { useLocalStorage } from '@vueuse/core'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
@@ -31,6 +31,7 @@ const chat = useChatStore()
 
 const FILE_ACCEPT = '.pdf,.zip,.gz,.7z,.rar,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv'
 const FILE_EXTENSIONS = new Set(FILE_ACCEPT.split(','))
+const ATTACH_ACCEPT = `image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,${FILE_ACCEPT}`
 
 const input = ref<HTMLTextAreaElement | null>(null)
 const text = ref('')
@@ -38,7 +39,6 @@ const richMode = useLocalStorage('chat.rich-syntax', true)
 const sending = ref(false)
 const uploading = ref(0)
 const fileInput = ref<HTMLInputElement | null>(null)
-const docInput = ref<HTMLInputElement | null>(null)
 
 type PendingAttachment = AttachmentUploadOut & { previewUrl?: string; filename?: string }
 const attachments = ref<PendingAttachment[]>([])
@@ -54,7 +54,6 @@ const pickDisabled = computed(
 const micDisabled = computed(
   () => props.disabled || busy.value || hasMedia.value || hasFile.value || attachments.value.length > 0,
 )
-const fileDisabled = computed(() => props.disabled || busy.value || attachments.value.length > 0)
 const stickerDisabled = computed(() => props.disabled || busy.value || hasVoice.value || hasFile.value)
 
 const replySummary = computed(() => {
@@ -101,11 +100,39 @@ async function uploadOne(file: File, kind: 'image' | 'video' | 'voice', previewU
   }
 }
 
-function onPick(event: Event) {
+function isDocumentFile(file: File): boolean {
+  const dot = file.name.lastIndexOf('.')
+  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : ''
+  return FILE_EXTENSIONS.has(ext)
+}
+
+async function onPick(event: Event) {
   const target = event.target as HTMLInputElement
   const files = Array.from(target.files ?? [])
   target.value = ''
   if (!files.length) return
+  const [only] = files
+  if (files.length === 1 && only && !only.type.startsWith('video/') && !only.type.startsWith('image/')) {
+    if (!isDocumentFile(only)) {
+      toast.error(t('chat.file.invalid'))
+      return
+    }
+    if (attachments.value.length > 0) {
+      toast.error(t('chat.file.alone'))
+      return
+    }
+    uploading.value += 1
+    try {
+      const out = await api.attachment.upload({ file: only, kind: 'file' })
+      text.value = ''
+      attachments.value = [{ ...out, filename: only.name }]
+    } catch {
+      toast.error(t('chat.upload.failed'))
+    } finally {
+      uploading.value -= 1
+    }
+    return
+  }
   const remaining = 9 - attachments.value.length
   if (files.length > remaining) {
     toast.error(t('chat.attachments.limit'))
@@ -126,29 +153,6 @@ function onPick(event: Event) {
     if (isVideo) videoUsed = true
     const previewUrl = isImage ? URL.createObjectURL(file) : undefined
     void uploadOne(file, isVideo ? 'video' : 'image', previewUrl)
-  }
-}
-
-async function onPickFile(event: Event) {
-  const target = event.target as HTMLInputElement
-  const file = target.files?.[0]
-  target.value = ''
-  if (!file || fileDisabled.value) return
-  const dot = file.name.lastIndexOf('.')
-  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : ''
-  if (!FILE_EXTENSIONS.has(ext)) {
-    toast.error(t('chat.file.invalid'))
-    return
-  }
-  uploading.value += 1
-  try {
-    const out = await api.attachment.upload({ file, kind: 'file' })
-    text.value = ''
-    attachments.value = [{ ...out, filename: file.name }]
-  } catch {
-    toast.error(t('chat.upload.failed'))
-  } finally {
-    uploading.value -= 1
   }
 }
 
@@ -338,14 +342,7 @@ onMounted(() => {
 
       <div class="no-scrollbar flex items-center gap-1 overflow-x-auto border-b px-1.5 py-1">
         <template v-if="!props.editing">
-          <input
-            ref="fileInput"
-            type="file"
-            class="hidden"
-            accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
-            multiple
-            @change="onPick"
-          />
+          <input ref="fileInput" type="file" class="hidden" :accept="ATTACH_ACCEPT" multiple @change="onPick" />
           <button
             type="button"
             class="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-muted hover:text-foreground active:scale-90 disabled:pointer-events-none disabled:opacity-40"
@@ -355,17 +352,6 @@ onMounted(() => {
             @click="fileInput?.click()"
           >
             <Paperclip class="size-4" />
-          </button>
-          <input ref="docInput" type="file" class="hidden" :accept="FILE_ACCEPT" @change="onPickFile" />
-          <button
-            type="button"
-            class="grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-muted hover:text-foreground active:scale-90 disabled:pointer-events-none disabled:opacity-40"
-            :disabled="fileDisabled"
-            :aria-label="t('chat.file.send')"
-            :title="t('chat.file.send')"
-            @click="docInput?.click()"
-          >
-            <File class="size-4" />
           </button>
           <StickerPicker :disabled="stickerDisabled" @send="onSticker" />
         </template>

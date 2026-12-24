@@ -66,7 +66,7 @@ function stickerCount(pack: StickerPack): number {
         <template v-else>
           <div v-for="pack in stickers.packs" :key="pack.id" class="mb-3 last:mb-0">
             <p class="mb-1 truncate px-1 text-[11px] font-medium text-muted-foreground">
-              {{ pack.name }} · {{ stickerCount(pack) }}
+              #{{ pack.id }} · {{ pack.name }} · {{ stickerCount(pack) }}
             </p>
             <div class="grid grid-cols-4 gap-1.5">
               <button
