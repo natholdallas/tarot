@@ -1,0 +1,329 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn-vue/tailwind.css';
+@import 'vue-sonner/style.css';
+
+@source '../../../../packages/natholdallas/shadcn';
+
+@custom-variant dark (&:is(.dark *));
+@theme inline {
+  --font-sans: 'Inter', 'Outfit', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-heading: 'Iowan Old Style', 'Palatino Linotype', 'Noto Serif SC', Georgia, serif;
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.5rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1rem;
+  --radius-3xl: 1.25rem;
+  --radius-4xl: 1.5rem;
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #0a0a0a;
+  --card: #ffffff;
+  --card-foreground: #0a0a0a;
+  --popover: #ffffff;
+  --popover-foreground: #0a0a0a;
+  --primary: #171717;
+  --primary-foreground: #fafafa;
+  --secondary: #f5f5f5;
+  --secondary-foreground: #171717;
+  --muted: #f5f5f5;
+  --muted-foreground: #737373;
+  --accent: #f5f5f5;
+  --accent-foreground: #171717;
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: #e5e5e5;
+  --input: #e5e5e5;
+  --ring: #a1a1a1;
+  --chart-1: #d4d4d4;
+  --chart-2: #737373;
+  --chart-3: #525252;
+  --chart-4: #404040;
+  --chart-5: #262626;
+  --radius: 0.75rem;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #0a0a0a;
+  --sidebar-primary: #171717;
+  --sidebar-primary-foreground: #fafafa;
+  --sidebar-accent: #f5f5f5;
+  --sidebar-accent-foreground: #171717;
+  --sidebar-border: #e5e5e5;
+  --sidebar-ring: #a1a1a1;
+  --tag-owner-fg: #616161;
+  --tag-owner-bg: #e6e6e6;
+  --tag-admin-fg: #616161;
+  --tag-admin-bg: #e6e6e6;
+  --tag-member-fg: #616161;
+  --tag-member-bg: #e6e6e6;
+  --sender-1: #616161;
+  --sender-2: #616161;
+  --sender-3: #616161;
+  --sender-4: #616161;
+  --sender-5: #616161;
+  --sender-6: #616161;
+  --bubble-primary-fg: #fafafa;
+  --bubble-primary-muted: #818181;
+  --bubble-primary-track: #5b5b5b;
+  --bubble-primary-danger: #e24949;
+  --bubble-primary-fill: #fafafa;
+  --bubble-primary-btn-bg: #fafafa;
+  --bubble-primary-btn-fg: #171717;
+  --bubble-primary-tag-owner-fg: #8a8a8a;
+  --bubble-primary-tag-owner-bg: #232323;
+  --bubble-primary-tag-admin-fg: #8a8a8a;
+  --bubble-primary-tag-admin-bg: #232323;
+  --bubble-primary-tag-member-fg: #8a8a8a;
+  --bubble-primary-tag-member-bg: #232323;
+  --bubble-secondary-fg: #171717;
+  --bubble-secondary-muted: #707070;
+  --bubble-secondary-track: #b2b2b2;
+  --bubble-secondary-danger: #da2323;
+  --bubble-secondary-fill: #171717;
+  --bubble-secondary-btn-bg: #171717;
+  --bubble-secondary-btn-fg: #fafafa;
+  --bubble-secondary-tag-owner-fg: #616161;
+  --bubble-secondary-tag-owner-bg: #dddddd;
+  --bubble-secondary-tag-admin-fg: #616161;
+  --bubble-secondary-tag-admin-bg: #dddddd;
+  --bubble-secondary-tag-member-fg: #616161;
+  --bubble-secondary-tag-member-bg: #dddddd;
+}
+
+.dark {
+  --background: #0a0a0a;
+  --foreground: #fafafa;
+  --card: #0d0d0d;
+  --card-foreground: #fafafa;
+  --popover: #0d0d0d;
+  --popover-foreground: #fafafa;
+  --primary: #e5e5e5;
+  --primary-foreground: #171717;
+  --secondary: #262626;
+  --secondary-foreground: #fafafa;
+  --muted: #262626;
+  --muted-foreground: #a1a1a1;
+  --accent: #262626;
+  --accent-foreground: #fafafa;
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: #737373;
+  --chart-1: #d4d4d4;
+  --chart-2: #737373;
+  --chart-3: #525252;
+  --chart-4: #404040;
+  --chart-5: #262626;
+  --sidebar: #171717;
+  --sidebar-foreground: #fafafa;
+  --sidebar-primary: #e5e5e5;
+  --sidebar-primary-foreground: #171717;
+  --sidebar-accent: #262626;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: #737373;
+  --tag-owner-fg: #bdbdbd;
+  --tag-owner-bg: #272727;
+  --tag-admin-fg: #bdbdbd;
+  --tag-admin-bg: #272727;
+  --tag-member-fg: #bdbdbd;
+  --tag-member-bg: #272727;
+  --sender-1: #b8b8b8;
+  --sender-2: #b8b8b8;
+  --sender-3: #b8b8b8;
+  --sender-4: #b8b8b8;
+  --sender-5: #b8b8b8;
+  --sender-6: #b8b8b8;
+  --bubble-primary-fg: #171717;
+  --bubble-primary-muted: #666666;
+  --bubble-primary-track: #a7a7a7;
+  --bubble-primary-danger: #cb0a0a;
+  --bubble-primary-fill: #171717;
+  --bubble-primary-btn-bg: #171717;
+  --bubble-primary-btn-fg: #e5e5e5;
+  --bubble-primary-tag-owner-fg: #616161;
+  --bubble-primary-tag-owner-bg: #dfdfdf;
+  --bubble-primary-tag-admin-fg: #616161;
+  --bubble-primary-tag-admin-bg: #dfdfdf;
+  --bubble-primary-tag-member-fg: #616161;
+  --bubble-primary-tag-member-bg: #dfdfdf;
+  --bubble-secondary-fg: #fafafa;
+  --bubble-secondary-muted: #8d8d8d;
+  --bubble-secondary-track: #666666;
+  --bubble-secondary-danger: #f87171;
+  --bubble-secondary-fill: #e5e5e5;
+  --bubble-secondary-btn-bg: #e5e5e5;
+  --bubble-secondary-btn-fg: #171717;
+  --bubble-secondary-tag-owner-fg: #bdbdbd;
+  --bubble-secondary-tag-owner-bg: #3e3e3e;
+  --bubble-secondary-tag-admin-fg: #bdbdbd;
+  --bubble-secondary-tag-admin-bg: #3e3e3e;
+  --bubble-secondary-tag-member-fg: #bdbdbd;
+  --bubble-secondary-tag-member-bg: #3e3e3e;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100dvh;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    @apply font-sans antialiased;
+    overflow: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-heading);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--border);
+    border-radius: 3px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in oklch, var(--border) 60%, var(--foreground) 40%);
+  }
+}
+
+@layer utilities {
+  .group-tag {
+    background: var(--tag-bg);
+    color: var(--tag-fg);
+  }
+  .group-tag-owner {
+    --tag-fg: var(--tag-owner-fg);
+    --tag-bg: var(--tag-owner-bg);
+  }
+  .group-tag-admin {
+    --tag-fg: var(--tag-admin-fg);
+    --tag-bg: var(--tag-admin-bg);
+  }
+  .group-tag-member {
+    --tag-fg: var(--tag-member-fg);
+    --tag-bg: var(--tag-member-bg);
+  }
+  .bubble-on-primary {
+    --bubble-fg: var(--bubble-primary-fg);
+    --bubble-muted: var(--bubble-primary-muted);
+    --bubble-track: var(--bubble-primary-track);
+    --bubble-fill: var(--bubble-primary-fill);
+    --bubble-btn-bg: var(--bubble-primary-btn-bg);
+    --bubble-btn-fg: var(--bubble-primary-btn-fg);
+    --bubble-danger: var(--bubble-primary-danger);
+    --tag-owner-fg: var(--bubble-primary-tag-owner-fg);
+    --tag-owner-bg: var(--bubble-primary-tag-owner-bg);
+    --tag-admin-fg: var(--bubble-primary-tag-admin-fg);
+    --tag-admin-bg: var(--bubble-primary-tag-admin-bg);
+    --tag-member-fg: var(--bubble-primary-tag-member-fg);
+    --tag-member-bg: var(--bubble-primary-tag-member-bg);
+  }
+  .bubble-on-secondary {
+    --bubble-fg: var(--bubble-secondary-fg);
+    --bubble-muted: var(--bubble-secondary-muted);
+    --bubble-track: var(--bubble-secondary-track);
+    --bubble-fill: var(--bubble-secondary-fill);
+    --bubble-btn-bg: var(--bubble-secondary-btn-bg);
+    --bubble-btn-fg: var(--bubble-secondary-btn-fg);
+    --bubble-danger: var(--bubble-secondary-danger);
+    --tag-owner-fg: var(--bubble-secondary-tag-owner-fg);
+    --tag-owner-bg: var(--bubble-secondary-tag-owner-bg);
+    --tag-admin-fg: var(--bubble-secondary-tag-admin-fg);
+    --tag-admin-bg: var(--bubble-secondary-tag-admin-bg);
+    --tag-member-fg: var(--bubble-secondary-tag-member-fg);
+    --tag-member-bg: var(--bubble-secondary-tag-member-bg);
+  }
+  .pb-safe {
+    padding-bottom: calc(0.5rem + env(safe-area-inset-bottom));
+  }
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+  .px-safe {
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+  .mb-safe {
+    margin-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+/* Phones: override vue-sonner's full-width mobile layout with a compact pill
+   under the top bar (header is 56px high; the toaster is right-anchored with a
+   zero width so the toast shrinks to its content and grows leftwards). */
+@media (max-width: 767px) {
+  [data-sonner-toaster][data-x-position='right'][data-y-position='top'] {
+    top: 64px;
+    right: 12px;
+    left: auto;
+    width: 0;
+  }
+
+  [data-sonner-toaster][data-x-position='right'][data-y-position='top'] [data-sonner-toast][data-styled='true'] {
+    left: auto;
+    right: 0;
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    padding: 8px 12px;
+    border-radius: 14px;
+    font-size: 12px;
+    gap: 4px;
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Tarot",
+  "version": "1.0.0",
+  "identifier": "com.tarot.usr",
+  "build": {
+    "frontendDist": "../dist/public",
+    "devUrl": "http://localhost:3000",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm generate:release"
+  },
+  "plugins": {
+    "sql": {
+      "preload": ["sqlite:tarot-chat.db"]
+    }
+  },
+  "app": {
+    "appDirectoriesOverride": "$DATA/tarot/usr",
+    "windows": [
+      {
+        "title": "Tarot",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPCACHE/chat-media/**"]
+      },
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: asset: http://asset.localhost https://asset.localhost; media-src 'self' blob: https: asset: http://asset.localhost https://asset.localhost; connect-src 'self' blob: ipc: http://ipc.localhost https: wss:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: asset: http://asset.localhost https://asset.localhost; media-src 'self' blob: https: asset: http://asset.localhost https://asset.localhost; connect-src 'self' blob: ipc: http://ipc.localhost https: http: ws: wss:; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": {
+      "entitlements": "entitlements.plist",
+      "infoPlist": "Info.plist"
+    },
+    "iOS": {
+      "infoPlist": "Info.plist"
+    },
+    "android": {
+      "debugApplicationIdSuffix": ".debug"
+    }
+  }
+}

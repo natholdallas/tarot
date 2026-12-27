@@ -1,0 +1,21 @@
+html {
+  touch-action: manipulation;
+}
+
+body {
+  touch-action: manipulation;
+  margin: 0;
+  font-family: var(
+    --font-sans,
+    'Inter',
+    'Outfit',
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    Arial,
+    sans-serif
+  );
+  font-display: swap;
+}

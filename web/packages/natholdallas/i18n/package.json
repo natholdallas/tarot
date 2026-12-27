@@ -1,0 +1,24 @@
+{
+  "name": "@natholdallas/i18n",
+  "version": "1.1.0",
+  "type": "module",
+  "description": "i18n nuxt module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./*": {
+      "types": "./*.ts",
+      "default": "./*.ts"
+    }
+  },
+  "dependencies": {
+    "@nuxtjs/i18n": "^10.6.0"
+  },
+  "devdependencies": {
+    "@nuxt/kit": "^4.5.2"
+  }
+}

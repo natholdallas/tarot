@@ -1,0 +1,25 @@
+{
+  "name": "@natholdallas/alova",
+  "version": "1.1.0",
+  "type": "module",
+  "description": "alova nuxt module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "default": "./index.ts"
+    },
+    "./*": {
+      "types": "./*.ts",
+      "default": "./*.ts"
+    }
+  },
+  "dependencies": {
+    "alova": "^3.5.5",
+    "lodash": "^4.18.1"
+  },
+  "devdependencies": {
+    "@nuxt/kit": "^4.5.2"
+  }
+}

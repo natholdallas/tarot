@@ -1,0 +1,155 @@
+name: Desktop Packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      api_base:
+        description: NUXT_PUBLIC_API_BASE baked into the packaged frontend
+        required: false
+        default: ''
+      site_url:
+        description: NUXT_PUBLIC_SITE_URL baked into the packaged frontend
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NUXT_PUBLIC_API_BASE: ${{ inputs.api_base || vars.NUXT_PUBLIC_API_BASE || 'https://api.example.com' }}
+  NUXT_PUBLIC_SITE_URL: ${{ inputs.site_url || vars.NUXT_PUBLIC_SITE_URL || 'https://example.com' }}
+
+jobs:
+  build:
+    name: ${{ matrix.app }} / ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [usr, adm]
+        platform: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libasound2-dev \
+            libfontconfig1-dev
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install swag
+        shell: bash
+        run: |
+          go install github.com/swaggo/swag/v2/cmd/swag@v2.0.0-rc6
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Swagger and SDK
+        shell: bash
+        run: |
+          swag init --parseDependency --parseInternal
+          cd web
+          pnpm gen:api
+
+      - name: Write production env
+        shell: bash
+        run: |
+          for app in usr adm; do
+            cat > "web/apps/${app}/.env.production" <<EOF
+          ENABLE_PWA=false
+          ENABLE_SEO=false
+          NUXT_PUBLIC_API_BASE=${NUXT_PUBLIC_API_BASE}
+          NUXT_PUBLIC_SITE_URL=${NUXT_PUBLIC_SITE_URL}
+          EOF
+          done
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: web/apps/${{ matrix.app }}/src-tauri -> target
+
+      - name: Build desktop bundle
+        working-directory: web/apps/${{ matrix.app }}
+        env:
+          NO_STRIP: 'true'
+        run: pnpm exec tauri build
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tarot-${{ matrix.app }}-${{ matrix.platform }}
+          path: web/apps/${{ matrix.app }}/src-tauri/target/release/bundle/**
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Pack archives
+        shell: bash
+        run: |
+          cd artifacts
+          for dir in */; do
+            name="${dir%/}"
+            (cd "$dir" && zip -qr "../${name}.zip" .)
+          done
+          rm -rf */
+          ls -la
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
