@@ -75,7 +75,7 @@ function openMention(segment: RichSegment) {
       <button
         v-if="mentionOf(segment)"
         type="button"
-        class="cursor-pointer rounded bg-primary/15 px-0.5 font-medium text-primary transition-colors hover:bg-primary/25"
+        class="cursor-pointer rounded bg-[color-mix(in_oklch,currentColor_15%,transparent)] px-0.5 font-medium text-current transition-colors hover:bg-[color-mix(in_oklch,currentColor_25%,transparent)]"
         :class="classesOf(segment)"
         @click.stop="openMention(segment)"
       >
